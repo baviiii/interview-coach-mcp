@@ -199,6 +199,24 @@ export function resourceKitShape(): JsonSchema {
   });
 }
 
+/**
+ * networkingPrompt. One list of picks, not a list per section: asked for
+ * events, online and groups apart, the model answered only "events" (and put
+ * groups in it), 2026-11-29. Code files each pick by what its candidate is.
+ */
+export function networkingShape(): JsonSchema {
+  return obj({
+    picks: list(
+      obj({
+        id: str("a candidate's id, exactly, e.g. C4"),
+        kind: str("an event: meetup|networking|workshop|talk|conference|careers|social; a group: professional body|meetup group|community|union|network"),
+        why: str("one sentence to the learner: why this one, for them"),
+      }),
+    ),
+    tips: list(obj({ tip: str(), basedOn: nullable(str("a candidate's id")) })),
+  });
+}
+
 /** finalEvaluationPrompt. Each round type adds its own section (see debriefFraming). */
 export function debriefShape(roundType: string): JsonSchema {
   const extra: Record<string, JsonSchema> =

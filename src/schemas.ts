@@ -203,6 +203,18 @@ export const resourceKitInput = {
   seniority: z.string().trim().max(60).optional(),
 };
 
+export const networkingInput = {
+  field: z.string().trim().min(1).max(100).optional().describe(JOB_HELP),
+  seniority: z.string().trim().max(60).optional(),
+  /** Only a search term: who the learner is comes from their sign-in, never from here. */
+  city: z
+    .string()
+    .trim()
+    .min(2)
+    .max(60)
+    .describe('The Australian city to find events near, e.g. "Sydney" or "Geelong", or "Online" for online events only'),
+};
+
 export const analyzePatternsInput = {
   field: z.string().optional(),
   seniority: z.string().optional(),

@@ -28,7 +28,8 @@ export type SavedResultType =
   | "pathway"
   | "weekly_insight"
   | "pattern_analysis"
-  | "resource_kit";
+  | "resource_kit"
+  | "networking";
 
 /**
  * How a subject (or level) is stored and looked up: trimmed, spaces collapsed,
@@ -102,29 +103,33 @@ export async function saveResult(db: SupabaseClient, userId: string, args: SaveR
 
 /**
  * The newest saved result of a type for a job, read the way the site reads it
- * (any level), or null. For results that build on another: the resource kit
- * finds material for the gaps in the learner's latest Guidance read. RLS keeps
- * it to the learner's own rows; the user_id filter is the index's first column.
+ * (any level, unless `level` is given), or null. For results that build on
+ * another: the resource kit finds material for the gaps in the learner's
+ * latest Guidance read. RLS keeps it to the learner's own rows; the user_id
+ * filter is the index's first column.
  */
 export async function latestSaved<T>(
   db: SupabaseClient,
   userId: string,
   type: SavedResultType,
   subject: string | null | undefined,
+  level?: string | null,
 ): Promise<{ payload: T; savedAt: string } | null> {
   const key = savedKey(subject);
   if (!key) return null;
   try {
-    const { data, error } = await db
+    let query = db
       .from("ai_recommendations")
       .select("payload, created_at")
       .eq("user_id", userId)
       .eq("recommendation_type", type)
       .eq("subject", key)
-      .eq("status", "active")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "active");
+    if (level !== undefined) {
+      const lv = savedKey(level);
+      query = lv ? query.eq("level", lv) : query.is("level", null);
+    }
+    const { data, error } = await query.order("created_at", { ascending: false }).limit(1).maybeSingle();
     if (error) {
       console.warn(`[db] ai_recommendations ${type} read failed: ${error.message}`);
       return null;

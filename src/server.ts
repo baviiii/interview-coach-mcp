@@ -107,10 +107,12 @@ app.post("/api/proven-tips", rest("get_proven_tips"));
 app.post("/api/resources", rest("find_proven_resources"));
 app.post("/api/resources/rank", rest("rank_learning_resources"));
 // When things go wrong a kit can be three model calls in a row (the job's
-// profile, the kit, the coach's own suggestions). Cut off at 60 s, the page
-// would get an error while the build carried on and saved a kit it never showed.
-// The Lambda itself stops at 300 s.
-app.post("/api/resources/kit", rest("build_resource_kit", { timeoutMs: 240_000 }));
+// profile, the kit, the coach's own suggestions), and Networking two plus its
+// searches. Cut off at 60 s, the page would get an error while the build
+// carried on and saved a result it never showed. The Lambda itself stops at 300 s.
+const SLOW_BUILD_MS = 240_000;
+app.post("/api/resources/kit", rest("build_resource_kit", { timeoutMs: SLOW_BUILD_MS }));
+app.post("/api/networking", rest("build_networking", { timeoutMs: SLOW_BUILD_MS }));
 app.post("/api/learning/pathway", rest("get_learning_pathway"));
 app.post("/api/recommendations/explain", rest("explain_recommendation"));
 app.post("/api/analytics/patterns", rest("analyze_patterns"));

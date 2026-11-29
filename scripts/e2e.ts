@@ -18,7 +18,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 const require = createRequire(import.meta.url);
 const PORT = Number(process.env.E2E_PORT ?? 8790);
 const BASE = `http://localhost:${PORT}`;
-const RATE_MAX = 30; // low enough to trip within the test, high enough for the flow
+const RATE_MAX = 40; // low enough to trip within the test, high enough for the flow
 
 function fail(msg: string): never {
   console.error(`\nE2E FAILED: ${msg}`);
@@ -289,6 +289,23 @@ async function main() {
     if (!["coach", "ranked", "suggested"].includes(kit.pickedBy)) fail(`resource kit says it was picked by "${kit.pickedBy}"`);
     if (kitRes._meta?.searches < 4) fail(`resource kit planned only ${kitRes._meta?.searches} searches`);
     console.log(`✓ resource kit offline (${kitLinks.length} links, ${kit.pickedBy}, ${kit.reason ?? "no reason given"})`);
+
+    // Grow → Networking offline: no web search, so no events, but the page still
+    // gets each site's own search for the job near the city, and says why it's empty.
+    const netRes = await mustPost("/api/networking", { field: "Registered Nurse", seniority: "Graduate", city: "Geelong VIC" });
+    const net = netRes.networking;
+    if (!net || !Array.isArray(net.events) || !Array.isArray(net.groups) || !Array.isArray(net.browse)) {
+      fail(`networking is missing a section: ${JSON.stringify(netRes).slice(0, 300)}`);
+    }
+    if (net.city !== "Geelong") fail(`networking read "Geelong VIC" as "${net.city}"`);
+    if (net.browse.length < 4 || net.browse.some((l: any) => !/^https:\/\//.test(String(l.url)))) {
+      fail(`networking's site links are wrong: ${JSON.stringify(net.browse)}`);
+    }
+    if (net.pickedBy === "none" && !net.reason) fail("an empty networking page must say why");
+    if (netRes._meta?.searches < 6) fail(`networking planned only ${netRes._meta?.searches} searches`);
+    const badCity = await post("/api/networking", { field: "Registered Nurse", city: "x" });
+    if (badCity.status !== 400) fail(`networking took a one-letter city (status ${badCity.status})`);
+    console.log(`✓ networking offline (${net.browse.length} site links, ${net.pickedBy}, ${net.reason ?? "no reason given"})`);
 
     const pathway = await mustPost("/api/learning/pathway", { field: "Software Engineering", weeks: 2 });
     const p = pathway.pathway;

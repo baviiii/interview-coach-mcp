@@ -6,6 +6,7 @@ import { registerBrandTools } from "../tools/brand-sites.js";
 import { registerCareerTools } from "../tools/career.js";
 import { registerInterviewTools, type ToolDeps } from "../tools/interview.js";
 import { registerLearningTools } from "../tools/learning.js";
+import { registerNetworkingTools } from "../tools/networking.js";
 import { registerProfileTools } from "../tools/profile.js";
 import { registerProofTools } from "../tools/proof.js";
 import { registerResourceKitTools } from "../tools/resource-kit.js";
@@ -28,6 +29,7 @@ export function buildServer(deps: ToolDeps): McpServer {
   registerLearningTools(server, deps);
   registerProofTools(server, deps);
   registerResourceKitTools(server, deps);
+  registerNetworkingTools(server, deps);
   registerVideoTools(server, deps);
   registerSkillWebTools(server, deps);
   registerBrandTools(server, deps);

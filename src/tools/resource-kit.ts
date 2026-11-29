@@ -1,6 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { webSearch, type WebResult } from "../adapters/web-search/index.js";
 import { config } from "../config.js";
 import { assembleLearnerContext } from "../context/assemble.js";
 import { resolveFieldProfile } from "../context/field-profile.js";
@@ -16,7 +15,6 @@ import {
   kitSearches,
   rankedKit,
   withoutNegation,
-  type KitSearch,
   type KitSuggestion,
   type ResourceKit,
 } from "../domain/resource-kit.js";
@@ -25,6 +23,7 @@ import { err, ok, researchMeta, researchSafely, techJob } from "./_util.js";
 import type { ToolDeps } from "./interview.js";
 import { withCheckedLinks } from "./suggested-links.js";
 import { allowNewSearch } from "./videos.js";
+import { cachedSearch } from "./web-cache.js";
 
 /**
  * Learning → Resources: one learner's kit for their job (see
@@ -39,31 +38,8 @@ import { allowNewSearch } from "./videos.js";
  * results a day in memory as YouTube's policies allow.
  */
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_CACHED = 300;
 /** The coach's own suggestions are one more model call: not once a build has already run this long. */
 const SUGGEST_WITHIN_MS = 45_000;
-const searches = new Map<string, { at: number; results: WebResult[] }>();
-
-/**
- * One kit search. Results are remembered a day per Lambda copy and shared:
- * everyone going for the same job runs the same reference, interview and
- * community searches. A failure isn't remembered, so it's tried again.
- */
-async function kitSearch(s: KitSearch): Promise<{ results: WebResult[]; failed: boolean }> {
-  const key = [config.market, s.query, (s.includeDomains ?? []).join(","), (s.excludeDomains ?? []).join(",")]
-    .join("|")
-    .toLowerCase();
-  const hit = searches.get(key);
-  if (hit && Date.now() - hit.at < DAY_MS) return { results: hit.results, failed: false };
-  const out = await webSearch({ query: s.query, max: 8, includeDomains: s.includeDomains, excludeDomains: s.excludeDomains });
-  const failed = out.results.length === 0 && /failed|configured/.test(out.reason ?? "");
-  if (!failed) {
-    if (searches.size >= MAX_CACHED) searches.delete(searches.keys().next().value!);
-    searches.set(key, { at: Date.now(), results: out.results });
-  }
-  return { results: out.results, failed };
-}
 
 export function registerResourceKitTools(server: McpServer, deps: ToolDeps): void {
   const { auth, horus } = deps;
@@ -99,7 +75,7 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
       const planned = kitSearches(field, config.market, gaps);
 
       const [found, research, profile] = await Promise.all([
-        Promise.all(planned.map(async (s) => ({ for: s.for, ...(await kitSearch(s)) }))),
+        Promise.all(planned.map(async (s) => ({ for: s.for, ...(await cachedSearch(s)) }))),
         researchSafely(deps.research, {
           field,
           role: ctx.goal?.targetRole,

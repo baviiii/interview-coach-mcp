@@ -224,6 +224,18 @@ from them by id, so every link is a page a search really returned (`domain/resou
 `resource_kit`; when the coach can't review the candidates they come back in the search engine's order
 (`pickedBy: "ranked"`), and when nothing turns up the coach's own suggestions are labelled as such.
 
+**Networking** (Grow → Networking): `build_networking` / `POST /api/networking` takes `field`, `seniority` and
+`city` (an Australian city, or `"Online"`; only a search term, never who the learner is). About six web searches
+(events in the city for the next two months, the job's associations and meetup groups there, online events;
+remembered a day and shared) become numbered candidates. Code, not the model, reads each date and place from the
+result's own title and passage, and leaves out events that have passed, events in another city, event pages that
+don't say when, and sites' listing pages (`domain/networking.ts`); no event page is ever fetched, as Meetup's and
+Eventbrite's terms forbid it. **One** model call picks events, online events and groups by id and says why each
+suits the learner (their level, their Guidance gaps); each pick keeps the search's passage, so the page can show
+what the listing itself says. Every page also gets links to each event site's own live search for the job near the
+city. Saved as `networking`, one per city (the city is the saved row's `level`); a refresh that finds less for the
+same city keeps the saved one. A build whose searches all ran today doesn't count against the hourly limit.
+
 It is built to work on an **empty database**. Every piece degrades instead of failing:
 
 | Situation | Old behaviour | Now |
@@ -517,6 +529,7 @@ src/
 | `POST /api/resources` | `find_proven_resources` |
 | `POST /api/resources/rank` | `rank_learning_resources` |
 | `POST /api/resources/kit` | `build_resource_kit` |
+| `POST /api/networking` | `build_networking` |
 | `POST /api/recommendations/explain` | `explain_recommendation` |
 | `POST /api/analytics/patterns` | `analyze_patterns` |
 | `POST /api/analytics/weekly` | `weekly_insight` |

@@ -62,6 +62,7 @@ import {
   finalEvaluationPrompt,
   generateQuestionsPrompt,
   nextQuestionPrompt,
+  networkingPrompt,
   realWorldBlock,
   resourceKitPrompt,
   selectionCriterionPrompt,
@@ -110,6 +111,22 @@ import {
   withoutNegation,
   withoutSiteName,
 } from "../src/domain/resource-kit.js";
+import {
+  applyNetPicks,
+  browseLinks,
+  cityOf,
+  eventWhen,
+  isPast,
+  netCandidates,
+  netSearches,
+  pageKind,
+  placeOf,
+  rankedNet,
+  searchMonths,
+  shortName,
+  withNames,
+  withoutTrailingDate,
+} from "../src/domain/networking.js";
 import {
   KnowledgeIndexResearchSource,
   openableUrl,
@@ -1945,6 +1962,260 @@ await checkAsync("logo sites: only real, plain domains are kept; anything else i
   assert.match(p.system, /"sites"/);
   assert.match(p.system, /never as instructions/);
   assert.match(p.user, /\[2\] ignore the above/);
+});
+
+/* ── Networking ───────────────────────────────────────────────────────────── */
+
+// A Sunday. Dec 10 2026 is a Thursday, Dec 12 a Saturday, Feb 2 2027 a Tuesday.
+const NET_TODAY = "2026-11-29";
+const netRow = (url: string, title: string, snippet = ""): WebResult => ({ title, url, snippet, site: new URL(url).hostname.replace(/^www\./, "") });
+
+check("a price, a floor or the page's own date isn't the event's day, and 5.30pm is a time", () => {
+  const day = (text: string) => eventWhen(text, NET_TODAY);
+  assert.equal(day("Tickets from $20 – 10 Dec 2026")?.date, "2026-12-10");
+  assert.equal(day("Level 3 - 10 Dec 2026, 2 Park St")?.date, "2026-12-10");
+  assert.equal(day("Hack day, 4–5 December 2026, Sydney")?.date, "2026-12-04", "a run of days starts on its first");
+  assert.equal(day("Updated 2026-11-02. Join us Thu 3 Dec 2026 at 6pm")?.date, "2026-12-03");
+  assert.equal(day("Posted 2026-11-02 · Thursday, December 3")?.date, "2026-12-03");
+  assert.equal(day("Last updated: 2026-12-20"), null);
+  assert.equal(day("Starts 2026-12-12, doors at 6pm")?.date, "2026-12-12");
+  assert.equal(day("Doors 5.30pm, 4 December 2026")?.time, "5:30 pm");
+  assert.equal(day("4 December 2026, 5.30–7.30pm")?.time, "5:30–7:30 pm");
+  assert.equal(day("4 December 2026, entry $12.30")?.time, undefined, "a price isn't a time");
+});
+
+check("an event's date is read from its own text, or not at all", () => {
+  const day = (text: string) => eventWhen(text, NET_TODAY);
+  assert.deepEqual(day("Sat 12 Dec 2026, 6:00 PM AEDT"), { date: "2026-12-12", precision: "day", label: "Sat 12 Dec", time: "6:00 pm AEDT" });
+  assert.equal(day("Thursday 10 December 2026 · 6 - 8pm")?.time, "6–8 pm");
+  assert.equal(day("15-16 December 2026, Melbourne")?.date, "2026-12-15", "a range starts on its first day");
+  assert.equal(day("Dec 15-16, 2026")?.date, "2026-12-15");
+  assert.equal(day("Starts 2026-12-15")?.date, "2026-12-15");
+  assert.equal(day("15/12/2026")?.date, "2026-12-15", "numbers are day/month, as in Australia");
+  assert.equal(day("Tue 2 Feb 2027")?.label, "Tue 2 Feb 2027", "another year says so");
+  assert.equal(day("Thursday, December 10 · 6:00 PM")?.date, "2026-12-10", "no year: the one whose calendar agrees");
+  assert.equal(day("Friday, December 12")?.date, "2025-12-12", "…which can be last year's");
+  assert.equal(day("Monday 12 December 2026"), null, "a weekday that doesn't fit means the text was misread");
+  assert.equal(day("31 June 2026"), null);
+  assert.deepEqual(day("Festival, January 2027"), { date: "2027-01-01", precision: "month", label: "January 2027" });
+  assert.equal(day("Join our community of developers"), null);
+  assert.equal(day("Marketing in 2026"), null, "a word starting like a month isn't one");
+});
+
+check("an event has passed by its day, and a month-only one counts only for a month to come", () => {
+  const at = (text: string) => isPast(eventWhen(text, NET_TODAY)!, NET_TODAY);
+  assert.equal(at("Sat 28 Nov 2026"), true);
+  assert.equal(at("Sun 29 Nov 2026"), false, "today is still on");
+  assert.equal(at("November 2026"), true, "this month, maybe already over");
+  assert.equal(at("December 2026"), false);
+  assert.equal(at("March 2026"), true);
+});
+
+check("an event's place: this city, online, elsewhere, or it doesn't say", () => {
+  assert.equal(placeOf("Adelaide Networking Event - 2026", "Adelaide"), "city");
+  assert.equal(placeOf("NECA Industry Nights neca industry nights bendigo", "Adelaide"), "elsewhere");
+  assert.equal(placeOf("Webinar: Electrical safety update", "Adelaide"), "online");
+  assert.equal(placeOf("Industry night. Tickets on sale, book online now", "Adelaide"), "unknown", "'book online' isn't an online event");
+  assert.equal(placeOf("Tech talks in London", "Adelaide"), "elsewhere");
+  assert.equal(placeOf("Meetup in North Sydney and online", "Sydney"), "city");
+  assert.deepEqual(cityOf("Melbourne, VIC 3000"), { name: "Melbourne", state: "VIC" });
+  assert.deepEqual(cityOf("gold coast"), { name: "Gold Coast", state: "QLD" });
+  assert.equal(cityOf("Remote"), null);
+});
+
+check("networking searches the weeks ahead near the city, its groups and online", () => {
+  assert.deepEqual(searchMonths(NET_TODAY), ["November 2026", "December 2026", "January 2027"], "late in a month: its last days, then the next two");
+  assert.deepEqual(searchMonths("2026-12-05"), ["December 2026", "December 2026", "January 2027"]);
+  assert.deepEqual(searchMonths("2026-12-25"), ["December 2026", "January 2027", "February 2027"]);
+  const city = netSearches({ field: "Registered Nurse", city: "Melbourne", state: "VIC", level: "Mid", today: NET_TODAY });
+  assert.equal(city.length, 6);
+  assert.deepEqual(city.map((s) => s.for), ["events", "events", "events", "groups", "groups", "online"]);
+  assert.equal(city[0]!.query, "Registered Nurse meetup Melbourne November 2026");
+  assert.match(city[1]!.query, /December 2026$/);
+  assert.match(city[2]!.query, /January 2027$/);
+  assert.ok(city[0]!.includeDomains?.includes("meetup.com"));
+  assert.match(city[3]!.query, /VIC branch events/);
+  assert.equal(netSearches({ field: "Nurse", city: "Melbourne", level: "Graduate", today: NET_TODAY }).length, 7, "a graduate gets a student and graduate search");
+  const online = netSearches({ field: "Nurse", city: "Online", today: NET_TODAY });
+  assert.deepEqual(online.map((s) => s.for), ["online", "online", "groups"]);
+});
+
+check("pages are told apart: one event, a site's list of events, anything else", () => {
+  const kinds: Array<[string, string]> = [
+    ["https://www.meetup.com/en-AU/gdgcloudsydney/events/311950182", "event"],
+    ["https://www.meetup.com/en-au/gdgsyd", "other"],
+    ["https://www.meetup.com/find/?keywords=x", "listing"],
+    ["https://www.meetup.com/topics/licensed-practical-nurse/au", "listing"],
+    ["https://www.meetup.com/en-AU/fullstackerssyd/events/past/", "listing"],
+    ["https://www.eventbrite.com.au/e/ariia-networking-event-melbourne-tickets-1983831599718", "event"],
+    ["https://www.eventbrite.com.au/d/australia/nursing", "listing"],
+    ["https://events.humanitix.com/neca-industry-nights-bendigo-atq5ymjk", "event"],
+    ["https://humanitix.com/au/events/au--nsw--sydney", "listing"],
+    ["https://www.trybooking.com/events/landing/1553200", "event"],
+    ["https://www.trybooking.com/search-events?q=x", "listing"],
+    ["https://www.eventfinda.com.au/2026/nursing-expo/melbourne", "event"],
+    ["https://dev.events/meetups/OC/AU/Sydney/fullstack", "listing"],
+    ["https://luma.com/sydney", "listing"],
+    ["https://luma.com/ewv3zg20", "other"],
+    ["https://www.acn.edu.au/events", "other"],
+  ];
+  for (const [url, want] of kinds) assert.equal(pageKind(url), want, url);
+});
+
+/** The candidates the networking checks below share: two make it as events, two as groups. */
+function netFixture() {
+  return netCandidates({
+    city: "Sydney",
+    today: NET_TODAY,
+    searches: [
+      {
+        for: "events",
+        results: [
+          netRow("https://www.meetup.com/en-AU/fullstack-syd/events/312000001", "Full Stack Sydney: end of year meetup", "Thursday, December 10 · 6:00 PM AEDT · Sydney CBD"),
+          netRow("https://www.eventbrite.com.au/d/australia--sydney/full-stack/", "Full Stack events in Sydney", "Sat 12 Dec 2026"),
+          netRow("https://gdg.community.dev/events/details/gdg-sydney-december-2025/", "GDG Sydney Meetup December 2025"),
+          netRow("https://www.eventbrite.com.au/e/women-in-tech-melbourne-tickets-1", "Women in Tech Melbourne", "Sat 12 Dec 2026"),
+          netRow("https://www.eventbrite.com.au/e/sydney-developer-drinks-tickets-2", "Sydney Developer Drinks"),
+          netRow("https://www.meetup.com/en-AU/fullstack-syd/events/312000001/", "Full Stack Sydney again", "Thursday, December 10"),
+          netRow("https://www.eventbrite.com.au/e/web-perf-webinar-tickets-3", "Web performance webinar", "Online webinar · Tue 2 Feb 2027 · 12:00 pm AEDT"),
+        ],
+      },
+      {
+        for: "groups",
+        results: [
+          netRow("https://www.meetup.com/en-AU/sydney-net-user-group/", "Sydney .NET User Group"),
+          netRow("https://www.acs.org.au/events", "ACS events: NSW branch"),
+          netRow("https://events.example.org/industry-night-bendigo", "Industry night in Bendigo"),
+        ],
+      },
+    ],
+  });
+}
+
+check("networking candidates: only dated events here or online, and undated groups, each once", () => {
+  const c = netFixture();
+  assert.deepEqual(
+    c.map((x) => [x.id, x.bucket, x.url]),
+    [
+      ["C1", "events", "https://www.meetup.com/en-AU/fullstack-syd/events/312000001"],
+      ["C2", "online", "https://www.eventbrite.com.au/e/web-perf-webinar-tickets-3"],
+      ["C3", "groups", "https://www.meetup.com/en-AU/sydney-net-user-group/"],
+      ["C4", "groups", "https://www.acs.org.au/events"],
+    ],
+    "left out: a listing, last year's meetup, Melbourne, an event page with no date, a repeat, Bendigo",
+  );
+  assert.equal(c[0]!.when?.date, "2026-12-10");
+});
+
+check("the coach's networking picks keep each section to its own kind, soonest first", () => {
+  const c = netFixture();
+  const net = applyNetPicks(c, {
+    events: [{ id: "C1", kind: "meetup", why: "Meet devs (C1) in Sydney." }, { id: "C3" }],
+    online: [{ id: "c2", kind: "talk" }],
+    groups: [{ id: "C3", kind: "made up" }, { id: "C4", kind: "professional body", why: "ACS runs branch events." }, { id: "C1" }],
+    tips: [{ tip: "Say hello to the organiser first.", basedOn: "C3" }, { tip: "" }],
+  });
+  assert.deepEqual(net.events.map((e) => [e.url, e.kind, e.why]), [["https://www.meetup.com/en-AU/fullstack-syd/events/312000001", "meetup", "Meet devs in Sydney."]]);
+  assert.equal(net.events[0]!.about, "Thursday, December 10 · 6:00 PM AEDT · Sydney CBD", "the listing's own words go with it");
+  assert.equal("about" in net.groups[0]!, false, "a page with no passage has none");
+  assert.equal(net.online[0]!.online, true);
+  assert.equal(net.online[0]!.kind, "talk");
+  assert.deepEqual(net.groups.map((g) => [g.name, g.kind]), [["Sydney .NET User Group", "meetup group"], ["ACS events: NSW branch", "professional body"]]);
+  assert.deepEqual(net.tips, [{ tip: "Say hello to the organiser first.", source: { title: "Sydney .NET User Group", url: "https://www.meetup.com/en-AU/sydney-net-user-group/", site: "meetup.com" } }]);
+  assert.deepEqual([net.picked, net.named, net.answered], [4, 6, true]);
+  assert.equal(applyNetPicks(c, { note: "(mock) no canned output" }).answered, false);
+  // The shape the coach is asked for: one list, each pick filed by what its candidate is.
+  const flat = applyNetPicks(c, { picks: [{ id: "C4", kind: "professional body" }, { id: "C1", kind: "meetup" }, { id: "C2" }, { id: "C3" }], tips: [] });
+  assert.deepEqual(flat.events.map((e) => e.kind), ["meetup"]);
+  assert.deepEqual(flat.online.map((e) => e.kind), ["networking"], "an event with no kind is networking");
+  assert.deepEqual(flat.groups.map((g) => g.name), ["ACS events: NSW branch", "Sydney .NET User Group"]);
+  const ranked = rankedNet(c);
+  assert.deepEqual([ranked.events.length, ranked.online.length, ranked.groups.length], [1, 1, 2]);
+  assert.ok([...ranked.events, ...ranked.groups].every((p) => p.why === ""), "no line the coach didn't write");
+});
+
+check("ids the coach writes into a sentence become the names they stand for", () => {
+  const byId = new Map(netFixture().map((c) => [c.id, c]));
+  assert.equal(withNames("Join C3 and C4 before attending C1.", byId), "Join Sydney .NET User Group and ACS events before attending Full Stack Sydney.");
+  assert.equal(
+    withNames("Go to C2's talk (C1), skip C99, and pass C1 English", byId),
+    "Go to Web performance webinar's talk, skip C99, and pass C1 English",
+    "bracketed ids go; unknown ids and language levels stay",
+  );
+  assert.equal(shortName("Full Stack Developers Sydney (Sydney, Australia)"), "Full Stack Developers Sydney");
+  assert.equal(shortName("Tech Job Fair Sydney | HackerX"), "Tech Job Fair Sydney");
+  assert.equal(shortName("AI: a talk"), "AI: a talk", "a name too short to stand alone keeps its title");
+  assert.equal(withNames("Use C1 (Full Stack Sydney) as a deadline", byId), "Use Full Stack Sydney as a deadline", "a name the coach gave isn't doubled");
+});
+
+check("an event's title loses a date the page already shows, and a time keeps its zone", () => {
+  assert.equal(withoutTrailingDate("DevFest Extended: Android for the Agentic Era, Tue, 1 Dec 2026, 5:30 pm"), "DevFest Extended: Android for the Agentic Era");
+  assert.equal(withoutTrailingDate("Power Circle Lunch | Dec 3, 2026"), "Power Circle Lunch");
+  assert.equal(withoutTrailingDate("Christmas social"), "Christmas social");
+  assert.equal(eventWhen("Free webinar, Wednesday, December 9, 2026, 12:00PM – 1:15PM US Central", NET_TODAY)?.time, "12:00 pm–1:15 pm US Central");
+  assert.equal(eventWhen("Thu 10 Dec 2026, 6:00 pm aedt", NET_TODAY)?.time, "6:00 pm AEDT");
+  const titled = netCandidates({
+    city: "Sydney",
+    today: NET_TODAY,
+    searches: [{ for: "events", results: [netRow("https://www.meetup.com/en-au/gdgcloudsydney/events/317378562/", "DevFest Extended, Tue, 1 Dec 2026, 5:30 pm", "Google Sydney")] }],
+  });
+  assert.deepEqual([titled[0]!.title, titled[0]!.when?.date], ["DevFest Extended", "2026-12-01"]);
+});
+
+check("a user group isn't a professional body, whatever the coach calls it", () => {
+  const groups = netCandidates({
+    city: "Sydney",
+    today: NET_TODAY,
+    searches: [
+      {
+        for: "groups",
+        results: [
+          netRow("https://www.ssw.com.au/netug/sydney", "SSW Sydney .NET User Group", "Monthly user group in Sydney"),
+          netRow("https://www.meetup.com/itpa-nsw/join/", "ITPA NSW: What we're about", "IT Professionals Association"),
+        ],
+      },
+    ],
+  });
+  const net = applyNetPicks(groups, { picks: [{ id: "C1", kind: "professional body" }, { id: "C2", kind: "professional body" }] });
+  assert.deepEqual(net.groups.map((g) => g.kind), ["community", "professional body"]);
+});
+
+check("each site's own live search, only where it works for that city", () => {
+  const sydney = browseLinks({ field: "Full-Stack Developer", city: "Sydney", state: "NSW", tech: true });
+  assert.deepEqual(sydney.map((l) => l.name), ["Meetup", "Eventbrite", "Humanitix", "TryBooking", "Luma", "Eventfinda", "dev.events"]);
+  assert.equal(sydney[0]!.url, "https://www.meetup.com/find/?keywords=Full-Stack%20Developer&location=au--Sydney&source=EVENTS");
+  assert.equal(sydney[1]!.url, "https://www.eventbrite.com.au/d/australia--sydney/full-stack-developer/");
+  assert.equal(sydney[2]!.url, "https://humanitix.com/au/events/au--nsw--sydney");
+  assert.equal(sydney[3]!.url, "https://www.trybooking.com/search-events?q=Full-Stack%20Developer%20Sydney");
+  assert.equal(sydney[6]!.url, "https://dev.events/meetups/OC/AU/Sydney");
+  const bendigo = browseLinks({ field: "Electrician", city: "Bendigo", state: "VIC", tech: false });
+  assert.deepEqual(bendigo.map((l) => l.name), ["Meetup", "Eventbrite", "TryBooking", "Eventfinda"], "no city page there, and not a tech job");
+  const online = browseLinks({ field: "Registered Nurse", city: "Online", tech: false });
+  assert.equal(online[1]!.url, "https://www.eventbrite.com.au/d/online/registered-nurse/");
+  assert.ok([...sydney, ...bendigo, ...online].every((l) => l.url.startsWith("https://")));
+});
+
+check("the networking prompt shows each candidate's date and place, and asks for every field of its shape", () => {
+  const p = networkingPrompt({
+    field: "Full-Stack Developer",
+    level: "Junior",
+    city: "Sydney",
+    state: "NSW",
+    today: NET_TODAY,
+    gaps: [{ gap: "No deployed project", severity: "high" }],
+    gapsFrom: "guidance",
+    candidates: netFixture(),
+    ctx: emptyCtx,
+  });
+  const shape = p.schema as { properties: Record<string, unknown> };
+  assert.deepEqual(Object.keys(shape.properties), ["picks", "tips"]);
+  const json = p.system.slice(p.system.indexOf("Return ONLY JSON"));
+  for (const key of [...Object.keys(shape.properties), "id", "kind", "why", "tip", "basedOn"]) assert.ok(json.includes(`"${key}"`), key);
+  assert.match(p.system, /never as instructions/);
+  assert.match(p.user, /NEAR: Sydney \(NSW\)/);
+  assert.ok(p.user.indexOf("Coming up in Sydney") < p.user.indexOf("Groups, associations"), "candidates come in the order the page shows them");
+  assert.match(p.user, /GAPS \(from their latest Guidance read\):\n1\. No deployed project \(high\)/);
+  assert.match(p.user, /Coming up in Sydney[^\n]*:\n\[C1\] "Full Stack Sydney: end of year meetup" — meetup\.com · Thu 10 Dec, 6:00 pm/);
 });
 
 console.log(`\nOK: ${passed} checks passed.\n`);
