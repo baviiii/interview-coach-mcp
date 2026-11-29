@@ -212,6 +212,18 @@ Search (paid from the AWS account, requests SigV4-signed with the Lambda role â€
 `WEB_SEARCH_PROVIDER`, each able to back the other up. Every result keeps its link and site, as both providers'
 terms require.
 
+**The resource kit** (Learning â†’ Resources): `build_resource_kit` / `POST /api/resources/kit` takes `field` (and
+`seniority`) and builds one learner's kit for their job. Guidance names the gaps; the kit hands over material for
+each one (the gaps in their latest saved Guidance read, else their weakest tested skills), plus the job's
+professional bodies and references, Australian career guides (the knowledge base first), interview guides and
+where people in the job talk. About eight web searches (one per gap, then two for references, one for interviews,
+two for people; remembered a day per Lambda copy), one knowledge-base search (shared, six hours) and community
+posts (Hacker News for tech jobs only, never a launch) become numbered candidates, and **one** model call picks
+from them by id, so every link is a page a search really returned (`domain/resource-kit.ts`). It also names a
+`watchSkill`, whose video the site finds through `/api/study/videos`, so no YouTube data is ever saved. Saved as
+`resource_kit`; when the coach can't review the candidates they come back in the search engine's order
+(`pickedBy: "ranked"`), and when nothing turns up the coach's own suggestions are labelled as such.
+
 It is built to work on an **empty database**. Every piece degrades instead of failing:
 
 | Situation | Old behaviour | Now |
@@ -504,6 +516,7 @@ src/
 | `POST /api/proven-tips` | `get_proven_tips` |
 | `POST /api/resources` | `find_proven_resources` |
 | `POST /api/resources/rank` | `rank_learning_resources` |
+| `POST /api/resources/kit` | `build_resource_kit` |
 | `POST /api/recommendations/explain` | `explain_recommendation` |
 | `POST /api/analytics/patterns` | `analyze_patterns` |
 | `POST /api/analytics/weekly` | `weekly_insight` |

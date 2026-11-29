@@ -1,3 +1,4 @@
+import { isLaunch } from "../grounding/hackernews-client.js";
 import type { ResearchRequest, ResearchSnippet } from "./port.js";
 import type { ResearchSource } from "./source.js";
 import { httpJson, truncate } from "./util.js";
@@ -9,7 +10,7 @@ import { httpJson, truncate } from "./util.js";
  * interview discussion threads.
  */
 
-interface HnHit {
+export interface HnHit {
   title: string;
   url?: string;
   points?: number;
@@ -24,7 +25,19 @@ interface HnResponse {
 async function hnSearch(query: string, n: number): Promise<HnHit[]> {
   const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${n}`;
   const json = await httpJson<HnResponse>(url);
-  return (json?.hits ?? []).filter((h) => Boolean(h?.title)).sort((a, b) => (b.points ?? 0) - (a.points ?? 0));
+  return usableHits(json?.hits ?? []);
+}
+
+/**
+ * Stories worth citing, most points first. "Show HN" and "Launch HN" are
+ * someone's new product, not a resource: for "Full-Stack Developer interview"
+ * an AI interview copilot's launch was once the only result left, shown as
+ * "Community-recommended" (2026-11-27).
+ */
+export function usableHits(hits: HnHit[]): HnHit[] {
+  return hits
+    .filter((h) => Boolean(h?.title) && !isLaunch(h.title))
+    .sort((a, b) => (b.points ?? 0) - (a.points ?? 0));
 }
 
 export class HackerNewsResearchSource implements ResearchSource {

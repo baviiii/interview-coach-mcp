@@ -63,6 +63,7 @@ import {
   generateQuestionsPrompt,
   nextQuestionPrompt,
   realWorldBlock,
+  resourceKitPrompt,
   selectionCriterionPrompt,
   suggestResourcesPrompt,
   videoPickPrompt,
@@ -95,6 +96,20 @@ import { providerOrder, webSearch, type WebResult, type WebSearchProvider } from
 import { tavilyBody } from "../src/adapters/web-search/tavily.js";
 import { AwsWebSearch, parseRpcReply, resultsFromToolCall } from "../src/adapters/web-search/aws-agentcore.js";
 import { applyWebPicks } from "../src/tools/skill-web.js";
+import { usableHits } from "../src/adapters/research/hackernews-research.js";
+import {
+  applyKitPicks,
+  gapQuery,
+  kitCandidates,
+  kitGaps,
+  kitPicks,
+  kitRank,
+  kitSearches,
+  rankedKit,
+  withoutIds,
+  withoutNegation,
+  withoutSiteName,
+} from "../src/domain/resource-kit.js";
 import {
   KnowledgeIndexResearchSource,
   openableUrl,
@@ -1551,6 +1566,318 @@ check("Hacker News product launches are not offered as reading", () => {
   assert.ok(isLaunch("Launch HN: Acme (YC W24) - interview practice"));
   assert.ok(!isLaunch("Ask HN: How do you prepare for system design interviews?"));
   assert.ok(!isLaunch("How we show hn readers our design docs"));
+  // The research source too: once the only "community pick" for a job was an AI copilot's launch.
+  const hits = usableHits([
+    { title: "Show HN: Interviews Chat – Never bomb another job interview", url: "https://x.chat", points: 56, objectID: "1" },
+    { title: "Ask HN: What did I do so wrong in this coding interview", points: 60, objectID: "2" },
+    { title: "", points: 99, objectID: "3" },
+    { title: "A guide to technical interviews", url: "https://g.org", points: 80, objectID: "4" },
+  ]);
+  assert.deepEqual(hits.map((h) => h.objectID), ["4", "2"]);
+});
+
+/* ── Learning → Resources: the resource kit ──────────────────────────────── */
+
+const kitRow = (url: string, title = url): WebResult => ({ title, url, snippet: `About ${title}`, site: new URL(url).hostname });
+
+check("kit gaps come from Guidance first, then the weakest tested skills, then none", () => {
+  const fromGuidance = kitGaps(
+    [
+      { gap: "  No deployed   project ", severity: "high", fastestFix: "Deploy one small app with a database, then write up the trade-offs." },
+      { gap: "Thin testing", severity: "medium" },
+      { gap: "" },
+      "not a gap",
+      { gap: "No referees in Australia" },
+      { gap: "A fourth gap" },
+    ],
+    [{ name: "React" }],
+  );
+  assert.equal(fromGuidance.from, "guidance");
+  assert.deepEqual(fromGuidance.gaps.map((g) => g.gap), ["No deployed project", "Thin testing", "No referees in Australia"]);
+  assert.equal(fromGuidance.gaps[0]!.severity, "high");
+  assert.equal(fromGuidance.gaps[1]!.fix, undefined);
+  const fromSkills = kitGaps(undefined, [{ name: "Testing" }, { name: " " }, { name: "SQL" }]);
+  assert.equal(fromSkills.from, "skills");
+  assert.deepEqual(fromSkills.gaps, [{ gap: "Testing", skill: "Testing" }, { gap: "SQL", skill: "SQL" }]);
+  assert.deepEqual(kitGaps([], []), { gaps: [], from: "none" });
+});
+
+check("kit searches: a gap searches as its fix, a skill as something to learn, and every section has its own", () => {
+  assert.equal(
+    gapQuery({ gap: "No deployed project", fix: "Deploy one small app with a database (Render's free tier works), then write it up." }, "Full-Stack Developer"),
+    "Deploy one small app with a database Full-Stack Developer",
+  );
+  assert.equal(
+    gapQuery({ gap: "Thin testing", fix: "Add unit and integration tests to one project and run them in CI on every push to main." }, "Full-Stack Developer"),
+    "Add unit and integration tests to one project and run them in CI on Full-Stack Developer",
+    "a long fix stops at 14 words",
+  );
+  assert.equal(gapQuery({ gap: "No portfolio", fix: "Ship, then share." }, "Designer"), "Ship, then share Designer", "a clause too short to search on keeps the sentence");
+  assert.equal(gapQuery({ gap: "Limited Australian referees" }, "Registered Nurse"), "Australian referees Registered Nurse");
+  assert.equal(gapQuery({ gap: "Testing", skill: "Testing" }, "Full-Stack Developer"), "learn Testing for Full-Stack Developer free course or guide");
+  assert.equal(gapQuery({ gap: "Weak Registered Nurse handover notes" }, "Registered Nurse"), "Registered Nurse handover notes");
+  assert.equal(withoutNegation("No portfolio"), "portfolio");
+  const planned = kitSearches("Electrician", "Australia", [{ gap: "Fault finding", skill: "Fault finding" }]);
+  assert.equal(planned.length, 6);
+  assert.deepEqual(planned[0]!.for, { gap: 1 });
+  assert.deepEqual(planned.map((s) => ("shelf" in s.for ? s.for.shelf : "gap")), [
+    "gap",
+    "official",
+    "official",
+    "interviews",
+    "people",
+    "people",
+  ]);
+  const forums = planned.filter((s) => s.includeDomains);
+  assert.equal(forums.length, 1, "one search keeps to discussion sites");
+  assert.ok(forums[0]!.includeDomains!.includes("whirlpool.net.au"));
+  assert.ok(planned[5]!.excludeDomains!.includes("reddit.com"), "the communities search isn't the forum search again");
+  for (const s of planned) {
+    assert.ok(s.query.length <= 200 && !/\s{2}/.test(s.query), s.query);
+    if (!s.includeDomains) assert.ok(s.excludeDomains!.includes("youtube.com"), "videos come through YouTube's own search");
+  }
+  assert.match(planned[1]!.query, /^Electrician Australia professional body, registration or association$/);
+  assert.match(planned[2]!.query, /^Electrician essential references/);
+  assert.equal(kitSearches("Electrician", "Australia", []).length, 5, "no gaps, no gap searches");
+});
+
+check("a page title loses the site name tacked on its end, and nothing else", () => {
+  const cases: Array<[string, string]> = [
+    ["Final Hands-On Project: Deploying a Full-Stack Application on AWS - DEV Community", "Final Hands-On Project: Deploying a Full-Stack Application on AWS"],
+    ["How to Deploy a Full-Stack App: A No-Nonsense Walkthrough — BuildStack", "How to Deploy a Full-Stack App: A No-Nonsense Walkthrough"],
+    ["Volunteer Full Stack Developer, THRIVE Project - Thrivability Matters", "Volunteer Full Stack Developer, THRIVE Project"],
+    ["ACS - The Professional Association for Australia's ICT sector", "ACS - The Professional Association for Australia's ICT sector"],
+    ["How to become a Full Stack Developer - Salary, Qualifications, Skills & Reviews", "How to become a Full Stack Developer - Salary, Qualifications, Skills & Reviews"],
+    ["'full stack developer' - Programming", "'full stack developer' - Programming"],
+    ["Integrating Tests into CI/CD Pipelines", "Integrating Tests into CI/CD Pipelines"],
+    ["Nursing handover: a practical guide - Part 2 | NurseCo", "Nursing handover: a practical guide - Part 2"],
+  ];
+  for (const [title, want] of cases) assert.equal(withoutSiteName(title), want, title);
+});
+
+check("candidate ids never reach the learner's text", () => {
+  assert.equal(withoutIds("Join a local meetup (C37, C38) and volunteer (C13 and C17)."), "Join a local meetup and volunteer.");
+  assert.equal(withoutIds("See candidate C4 for the steps [C4]"), "for the steps");
+  assert.equal(withoutIds("Write C++ and pass C1 English"), "Write C++ and pass C1 English");
+});
+
+check("kit candidates are numbered once, without repeats or finished links, and keep their source", () => {
+  const library: ResearchSnippet[] = [
+    { kind: "resource", text: "Selection criteria explained.", sourceUrl: "https://www.apsc.gov.au/guide", sourceLabel: "APSC selection guide", origin: "knowledge-index" },
+    { kind: "resource", text: "Graduate pathways.", sourceUrl: "https://duckduckgo.com/?q=JSA%20report", sourceLabel: "JSA report", origin: "knowledge-index" },
+  ];
+  const community: ResearchSnippet[] = [
+    { kind: "question", text: "Ask HN: How did you get your first dev job?", sourceUrl: "https://news.ycombinator.com/item?id=9", sourceLabel: "Hacker News", stat: "120 pts" },
+    { kind: "resource", text: "Totally a guide", sourceUrl: "javascript:alert(1)", sourceLabel: "Hacker News" },
+    { kind: "question", text: "Graduate nurse tips", sourceUrl: "https://www.reddit.com/r/nursing/comments/1", sourceLabel: "r/nursing" },
+  ];
+  const candidates = kitCandidates({
+    searches: [
+      { for: { gap: 1 }, results: [kitRow("https://a.org/1"), kitRow("https://a.org/1/"), kitRow("https://done.org/x")] },
+      { for: { shelf: "official" }, results: [kitRow("https://a.org/1#top"), kitRow("https://b.org/2", "  ")] },
+    ],
+    library,
+    community,
+    done: new Set(["https://done.org/x"]),
+  });
+  assert.deepEqual(candidates.map((c) => c.id), ["C1", "C2", "C3", "C4", "C5"]);
+  assert.deepEqual(candidates.map((c) => c.url), [
+    "https://a.org/1",
+    "https://www.apsc.gov.au/guide",
+    "https://duckduckgo.com/?q=JSA%20report",
+    "https://news.ycombinator.com/item?id=9",
+    "https://www.reddit.com/r/nursing/comments/1",
+  ]);
+  assert.deepEqual(candidates.map((c) => c.source), ["web", "career-library", "career-library", "hacker-news", "reddit"]);
+  assert.equal(candidates[1]!.title, "APSC selection guide", "a library document is named by its title");
+  assert.equal(candidates[2]!.site, "Career library", "a document without its own address isn't credited to the search engine");
+  assert.deepEqual(candidates[1]!.foundFor, { shelf: "guides" });
+  assert.deepEqual(candidates[4]!.foundFor, { shelf: "people" });
+});
+
+check("the coach's kit keeps only real candidates, each once, a few per section", () => {
+  const gaps = [{ gap: "No deployed project", severity: "high" }, { gap: "Thin testing" }];
+  const candidates = kitCandidates({
+    searches: [
+      { for: { gap: 1 }, results: [kitRow("https://a.org/1"), kitRow("https://a.org/2"), kitRow("https://a.org/3")] },
+      { for: { shelf: "official" }, results: [kitRow("https://acs.org.au/"), kitRow("https://o.org/2"), kitRow("https://o.org/3"), kitRow("https://o.org/4")] },
+      { for: { shelf: "people" }, results: [kitRow("https://www.reddit.com/r/x/1")] },
+    ],
+    library: [],
+    community: [],
+    done: new Set(),
+  });
+  const kit = applyKitPicks(candidates, gaps, {
+    startWith: { id: "c1", kind: "guide", why: "  Start   here. " },
+    gaps: [
+      { gap: 1, picks: [{ id: "C1" }, { id: "C2", kind: "course", why: "Hands-on." }, { id: "C3" }] },
+      { gap: 7, picks: [{ id: "C3" }] },
+      { gap: 1, picks: [{ id: "C3" }] },
+    ],
+    official: [{ id: "C4", kind: "standard" }, { id: "C5" }, { id: "C6" }, { id: "C7" }, { id: "C99" }],
+    guides: "nonsense",
+    interviews: [{ id: "[C6]" }],
+    people: [{ id: "C8", kind: "made-up" }],
+    watchSkill: " “Deploying a web app” ",
+    tips: [
+      { tip: "Deploy before you apply.", basedOn: "C2" },
+      { tip: "Write tests first.", basedOn: "C42" },
+      { tip: "" },
+      { tip: "One.", basedOn: null },
+      { tip: "Too many." },
+    ],
+  });
+  assert.equal(kit.startWith!.url, "https://a.org/1");
+  assert.equal(kit.startWith!.why, "Start here.");
+  assert.equal(kit.startWith!.forGap, 1, "the first thing to open says which gap's search found it");
+  assert.equal(kit.official[0]!.forGap, undefined);
+  assert.deepEqual(kit.gaps[0]!.picks.map((p) => p.url), ["https://a.org/2", "https://a.org/3"], "C1 went to startWith; two per gap");
+  assert.equal(kit.gaps[0]!.picks[0]!.kind, "course");
+  assert.equal(kit.gaps[0]!.severity, "high", "the gap keeps what Guidance said about it");
+  assert.deepEqual(kit.gaps[1]!.picks, [], "a gap the coach found nothing for stays, empty");
+  assert.deepEqual(kit.official.map((p) => p.url), ["https://acs.org.au/", "https://o.org/2", "https://o.org/3"]);
+  assert.equal(kit.official[0]!.kind, "standard");
+  assert.deepEqual(kit.guides, []);
+  assert.deepEqual(kit.interviews, [], "C6 was already used in official");
+  assert.equal(kit.people[0]!.kind, "discussion", "an unknown kind falls back to the source's");
+  assert.equal(kit.watchSkill, "Deploying a web app");
+  assert.deepEqual(
+    kit.tips.map((t) => [t.tip, t.source?.url ?? null]),
+    [
+      ["Deploy before you apply.", "https://a.org/2"],
+      ["Write tests first.", null],
+      ["One.", null],
+    ],
+  );
+  assert.equal(kit.picked, 7);
+  assert.equal(kit.named, 9, "every id given counts, even one already used");
+  assert.equal(kit.answered, true);
+  assert.equal(kitPicks(kit).length, 7);
+  const empty = applyKitPicks(candidates, gaps, { note: "(mock) no canned output" });
+  assert.equal(empty.picked, 0);
+  assert.equal(empty.answered, false);
+  assert.equal(empty.watchSkill, null);
+  assert.equal(empty.gaps.length, 2);
+});
+
+check("an empty kit is the coach's answer; no kit's shape, or ids that match nothing, is an answer that wasn't read", () => {
+  const gaps = [{ gap: "Testing", skill: "Testing" }];
+  const candidates = kitCandidates({
+    searches: [{ for: { gap: 1 }, results: [kitRow("https://t.org/1"), kitRow("https://t.org/2")] }],
+    library: [],
+    community: [],
+    done: new Set(),
+  });
+  const nothingGood = applyKitPicks(candidates, gaps, {
+    startWith: { id: "", kind: "", why: "" },
+    gaps: [],
+    official: [],
+    guides: [],
+    interviews: [],
+    people: [],
+    watchSkill: null,
+    tips: [],
+  });
+  assert.deepEqual([nothingGood.answered, nothingGood.named, nothingGood.picked], [true, 0, 0]);
+  const strangers = applyKitPicks(candidates, gaps, { official: [{ id: "C9" }], guides: [{ id: "https://t.org/1" }] });
+  assert.deepEqual([strangers.answered, strangers.named, strangers.picked], [true, 2, 0]);
+  for (const raw of [null, "C1", ["C1"], { note: "no canned output" }]) {
+    assert.equal(applyKitPicks(candidates, gaps, raw).answered, false, JSON.stringify(raw));
+  }
+});
+
+check("a refresh only replaces a saved kit with one that holds as much", () => {
+  assert.ok(kitRank("coach") > kitRank("ranked"));
+  assert.equal(kitRank("ranked"), kitRank("suggested"));
+  assert.ok(kitRank("suggested") > kitRank("none"));
+  assert.equal(kitRank(undefined), 0, "a saved row without a kit holds nothing");
+});
+
+check("a Hacker News story that shares an article is that article, found for the job's interviews", () => {
+  const candidates = kitCandidates({
+    searches: [],
+    library: [],
+    community: [
+      {
+        kind: "resource",
+        text: "A guide to technical interviews",
+        sourceUrl: "https://www.somecompany.io/blog/interviews",
+        sourceLabel: "Hacker News",
+        stat: "300 pts · 80 comments",
+      },
+      {
+        kind: "question",
+        text: "Ask HN: How do you prepare for system design?",
+        sourceUrl: "https://news.ycombinator.com/item?id=7",
+        sourceLabel: "Hacker News",
+        stat: "90 pts",
+      },
+      {
+        kind: "resource",
+        text: "What do interviewers look for in a junior?",
+        sourceUrl: "https://stackoverflow.com/questions/1",
+        sourceLabel: "Hacker News",
+      },
+    ],
+    done: new Set(),
+  });
+  assert.deepEqual(
+    candidates.map((c) => [c.source, c.site, c.foundFor]),
+    [
+      ["web", "somecompany.io", { shelf: "interviews" }],
+      ["hacker-news", "news.ycombinator.com", { shelf: "people" }],
+      ["web", "stackoverflow.com", { shelf: "people" }],
+    ],
+  );
+  assert.equal(candidates[0]!.snippet, "Shared on Hacker News · 300 pts · 80 comments");
+  assert.equal(candidates[1]!.snippet, "Hacker News · 90 pts");
+  assert.equal(candidates[2]!.snippet, "Shared on Hacker News", "a forum post shared there is still that forum's");
+});
+
+check("without the coach, a kit is each search's first results, in the search engine's order", () => {
+  const gaps = [{ gap: "Testing", skill: "Testing" }];
+  const candidates = kitCandidates({
+    searches: [
+      { for: { gap: 1 }, results: [kitRow("https://t.org/1"), kitRow("https://t.org/2")] },
+      { for: { shelf: "interviews" }, results: [kitRow("https://i.org/1"), kitRow("https://i.org/2"), kitRow("https://i.org/3")] },
+      { for: { shelf: "people" }, results: [kitRow("https://whirlpool.net.au/t/1")] },
+    ],
+    library: [{ kind: "resource", text: "x", sourceUrl: "https://jsa.gov.au/r", sourceLabel: "JSA", origin: "knowledge-index" }],
+    community: [],
+    done: new Set(),
+  });
+  const kit = rankedKit(candidates, gaps);
+  assert.deepEqual(kit.gaps[0]!.picks.map((p) => p.url), ["https://t.org/1"]);
+  assert.deepEqual(kit.interviews.map((p) => p.url), ["https://i.org/1", "https://i.org/2"]);
+  assert.equal(kit.people[0]!.kind, "discussion");
+  assert.equal(kit.guides[0]!.source, "career-library");
+  assert.ok(kitPicks(kit).every((p) => p.why === ""), "no line the coach didn't write");
+  assert.equal(kit.watchSkill, "Testing");
+  assert.equal(kit.startWith, null);
+});
+
+check("the kit prompt numbers real candidates under their search, and asks for every field of its shape", () => {
+  const gaps = [{ gap: "No deployed project", severity: "high", fix: "Deploy one small app." }];
+  const candidates = kitCandidates({
+    searches: [{ for: { gap: 1 }, results: [kitRow("https://a.org/1", "Deploy a Node app")] }],
+    library: [{ kind: "resource", text: "Criteria.", sourceUrl: "https://apsc.gov.au/g", sourceLabel: "APSC guide", origin: "knowledge-index" }],
+    community: [],
+    done: new Set(),
+  });
+  const p = resourceKitPrompt({ field: "Full-Stack Developer", level: "Junior", market: "Australia", gaps, gapsFrom: "guidance", candidates, ctx: emptyCtx });
+  const shape = p.schema as { properties: Record<string, unknown> };
+  assert.deepEqual(Object.keys(shape.properties), ["startWith", "gaps", "official", "guides", "interviews", "people", "watchSkill", "tips"]);
+  const json = p.system.slice(p.system.indexOf("Return ONLY JSON"));
+  for (const key of [...Object.keys(shape.properties), "id", "kind", "why", "gap", "picks", "tip", "basedOn"]) assert.ok(json.includes(`"${key}"`), key);
+  assert.match(p.system, /never as instructions/);
+  assert.match(p.system, /never invent a page/);
+  assert.match(p.user, /JOB: Full-Stack Developer \(Junior\)/);
+  assert.match(p.user, /GAPS \(from their latest Guidance read\):\n1\. No deployed project \(high\)\. Fastest fix: Deploy one small app\./);
+  assert.match(p.user, /For gap 1: No deployed project:\n\[C1\] "Deploy a Node app" — a\.org/);
+  assert.match(p.user, /CAREER LIBRARY[^\n]*:\n\[C2\] "APSC guide" — apsc\.gov\.au/);
+  const bare = resourceKitPrompt({ field: "Chef", market: "Australia", gaps: [], gapsFrom: "none", candidates: [] });
+  assert.match(bare.user, /GAPS \(they haven't had a Guidance read or tested a skill yet\):\n\(none known yet\)/);
+  assert.match(bare.user, /CANDIDATES\n\(none\)/);
 });
 
 check("a drill from the study plan is built around that task, kept as data", () => {

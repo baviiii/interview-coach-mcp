@@ -85,11 +85,12 @@ app.delete("/mcp", (_req, res) => res.status(405).json({ error: "Method not allo
 
 // ── REST surface (for CareerCraft's own UI) — SAME brain, simpler shape ────
 // Each route runs the corresponding MCP tool in-process (no logic duplication).
-const rest = (tool: string) => async (req: Request, res: Response) => {
+// A tool gets the MCP SDK's 60 s unless its route gives it longer.
+const rest = (tool: string, opts: { timeoutMs?: number } = {}) => async (req: Request, res: Response) => {
   try {
     const auth = await resolveAuth(req.headers["authorization"]);
     const deps: ToolDeps = { auth, horus: getModelProvider(), grounding: getGrounding(), research: getResearch() };
-    res.json(await callTool(deps, tool, (req.body as Record<string, unknown>) ?? {}));
+    res.json(await callTool(deps, tool, (req.body as Record<string, unknown>) ?? {}, opts.timeoutMs));
   } catch (e) {
     sendErr(res, e);
   }
@@ -105,6 +106,11 @@ app.post("/api/interview/selection-criterion", rest("draft_selection_criterion")
 app.post("/api/proven-tips", rest("get_proven_tips"));
 app.post("/api/resources", rest("find_proven_resources"));
 app.post("/api/resources/rank", rest("rank_learning_resources"));
+// When things go wrong a kit can be three model calls in a row (the job's
+// profile, the kit, the coach's own suggestions). Cut off at 60 s, the page
+// would get an error while the build carried on and saved a kit it never showed.
+// The Lambda itself stops at 300 s.
+app.post("/api/resources/kit", rest("build_resource_kit", { timeoutMs: 240_000 }));
 app.post("/api/learning/pathway", rest("get_learning_pathway"));
 app.post("/api/recommendations/explain", rest("explain_recommendation"));
 app.post("/api/analytics/patterns", rest("analyze_patterns"));
@@ -154,13 +160,18 @@ app.listen(config.port, () => {
 });
 
 /** Invoke a registered MCP tool in-process and return its parsed JSON payload. */
-async function callTool(deps: ToolDeps, name: string, args: Record<string, unknown>): Promise<unknown> {
+async function callTool(
+  deps: ToolDeps,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs?: number,
+): Promise<unknown> {
   const server = buildServer(deps);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "rest-bridge", version: "0.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: args }, undefined, timeoutMs ? { timeout: timeoutMs } : undefined);
     const content = (result.content ?? []) as Array<{ type: string; text?: string }>;
     const text = content.find((c) => c.type === "text")?.text;
     if (result.isError) {

@@ -176,6 +176,29 @@ export function webPicksShape(): JsonSchema {
   return obj({ discussions: list(pick), guides: list(pick) });
 }
 
+/**
+ * resourceKitPrompt. Every pick names a numbered candidate, so the answer only
+ * carries ids, kinds and the coach's lines; the links come from the searches.
+ * "startWith" is an object with an empty id for none, not a nullable object.
+ */
+export function resourceKitShape(): JsonSchema {
+  const pick = obj({
+    id: str("a candidate's id, exactly, e.g. C4"),
+    kind: str("guide|course|standard|reference|discussion|community|tool"),
+    why: str("one sentence to the learner: what they'll get from it"),
+  });
+  return obj({
+    startWith: obj({ id: str("a candidate's id, or an empty string for none"), kind: str(), why: str() }),
+    gaps: list(obj({ gap: num(), picks: list(pick) })),
+    official: list(pick),
+    guides: list(pick),
+    interviews: list(pick),
+    people: list(pick),
+    watchSkill: nullable(str("2-5 words naming a skill")),
+    tips: list(obj({ tip: str(), basedOn: nullable(str("a candidate's id")) })),
+  });
+}
+
 /** finalEvaluationPrompt. Each round type adds its own section (see debriefFraming). */
 export function debriefShape(roundType: string): JsonSchema {
   const extra: Record<string, JsonSchema> =

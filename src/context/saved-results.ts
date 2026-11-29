@@ -1,7 +1,7 @@
 /**
  * Results the learner should see again: a career read, a roadmap, a
  * certification plan, a learning pathway, the weekly note, the coach's read of
- * their patterns.
+ * their patterns, their resource kit.
  *
  * Each is saved whole (`payload`, the tool's response without `_meta`) against
  * the job it was for (`subject`), so the site can show the newest one instead
@@ -27,7 +27,8 @@ export type SavedResultType =
   | "certification_analysis"
   | "pathway"
   | "weekly_insight"
-  | "pattern_analysis";
+  | "pattern_analysis"
+  | "resource_kit";
 
 /**
  * How a subject (or level) is stored and looked up: trimmed, spaces collapsed,
@@ -97,6 +98,43 @@ export async function saveResult(db: SupabaseClient, userId: string, args: SaveR
     }
   }
   return id;
+}
+
+/**
+ * The newest saved result of a type for a job, read the way the site reads it
+ * (any level), or null. For results that build on another: the resource kit
+ * finds material for the gaps in the learner's latest Guidance read. RLS keeps
+ * it to the learner's own rows; the user_id filter is the index's first column.
+ */
+export async function latestSaved<T>(
+  db: SupabaseClient,
+  userId: string,
+  type: SavedResultType,
+  subject: string | null | undefined,
+): Promise<{ payload: T; savedAt: string } | null> {
+  const key = savedKey(subject);
+  if (!key) return null;
+  try {
+    const { data, error } = await db
+      .from("ai_recommendations")
+      .select("payload, created_at")
+      .eq("user_id", userId)
+      .eq("recommendation_type", type)
+      .eq("subject", key)
+      .eq("status", "active")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      console.warn(`[db] ai_recommendations ${type} read failed: ${error.message}`);
+      return null;
+    }
+    const row = data as { payload?: T | null; created_at?: string } | null;
+    return row?.payload ? { payload: row.payload, savedAt: row.created_at ?? "" } : null;
+  } catch {
+    // No database (AUTH_MODE=dev) or it's unreachable: nothing saved, as far as this tool knows.
+    return null;
+  }
 }
 
 /** The newest session the learner started, which a saved weekly note or pattern read is based on. */

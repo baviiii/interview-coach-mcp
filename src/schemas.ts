@@ -197,6 +197,12 @@ export const provenResourcesInput = {
   maxResults: z.number().int().min(1).max(12).optional(),
 };
 
+export const resourceKitInput = {
+  field: z.string().trim().min(1).max(100).optional().describe(JOB_HELP),
+  /** Where they are in it ("Junior", "Graduate nurse"), so picks suit their stage. */
+  seniority: z.string().trim().max(60).optional(),
+};
+
 export const analyzePatternsInput = {
   field: z.string().optional(),
   seniority: z.string().optional(),
