@@ -217,6 +217,21 @@ export function networkingShape(): JsonSchema {
   });
 }
 
+/** eventPrepPrompt: Networking → Get ready, for one event. */
+export function eventPrepShape(): JsonSchema {
+  return obj({
+    intro: str("2 or 3 short sentences in the first person, at most 55 words, from their résumé only"),
+    questions: list(str("one question to ask someone at this event")),
+    beforeYouGo: str("one thing to look up or get ready first"),
+    missing: nullable(str("what to add to their résumé to make the intro stronger, starting with a verb")),
+  });
+}
+
+/** followUpPrompt: a note to each person met at an event, in the order given. */
+export function followUpShape(): JsonSchema {
+  return obj({ notes: list(obj({ name: str("the person's name, as given"), note: str("at most 180 characters") })) });
+}
+
 /** finalEvaluationPrompt. Each round type adds its own section (see debriefFraming). */
 export function debriefShape(roundType: string): JsonSchema {
   const extra: Record<string, JsonSchema> =

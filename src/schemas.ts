@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { FRAMEWORK_IDS, NSW_LEVELS } from "./domain/competencies.js";
+import { FOLLOW_UP_MAX } from "./domain/event-prep.js";
 import { ROUND_TYPES } from "./domain/interview-loop.js";
 
 /** Tool input shapes (ZodRawShape — plain objects of zod validators, as the
@@ -213,6 +214,41 @@ export const networkingInput = {
     .min(2)
     .max(60)
     .describe('The Australian city to find events near, e.g. "Sydney" or "Geelong", or "Online" for online events only'),
+};
+
+/** One event from the learner's Networking page, as the page shows it: only a description, never who they are. */
+const netEventRef = z.object({
+  title: z.string().trim().min(2).max(200),
+  url: z
+    .string()
+    .trim()
+    .max(2048)
+    .regex(/^https?:\/\/\S+$/i, "the event's web link"),
+  site: z.string().trim().max(120).optional(),
+  kind: z.string().trim().max(40).optional(),
+  /** As the page shows it: "Thursday 4 December 2026 · 6:00 pm". */
+  when: z.string().trim().max(120).optional(),
+  /** The city, or "Online". */
+  place: z.string().trim().max(60).optional(),
+  why: z.string().trim().max(500).optional(),
+  /** The listing's own words, as the page shows them. */
+  about: z.string().trim().max(1000).optional(),
+});
+
+export const eventPrepInput = {
+  field: z.string().trim().min(1).max(100).optional().describe(JOB_HELP),
+  seniority: z.string().trim().max(60).optional(),
+  event: netEventRef,
+};
+
+export const eventFollowUpInput = {
+  field: z.string().trim().min(1).max(100).optional().describe(JOB_HELP),
+  event: netEventRef,
+  /** Who they met, with what they'd like the note to mention: their own shorthand. */
+  people: z
+    .array(z.object({ name: z.string().trim().min(1).max(80), note: z.string().trim().max(300).optional() }))
+    .min(1)
+    .max(FOLLOW_UP_MAX),
 };
 
 export const analyzePatternsInput = {

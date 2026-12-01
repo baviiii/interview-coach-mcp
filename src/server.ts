@@ -113,6 +113,8 @@ app.post("/api/resources/rank", rest("rank_learning_resources"));
 const SLOW_BUILD_MS = 240_000;
 app.post("/api/resources/kit", rest("build_resource_kit", { timeoutMs: SLOW_BUILD_MS }));
 app.post("/api/networking", rest("build_networking", { timeoutMs: SLOW_BUILD_MS }));
+app.post("/api/networking/prep", rest("prep_event"));
+app.post("/api/networking/follow-up", rest("follow_up_event"));
 app.post("/api/learning/pathway", rest("get_learning_pathway"));
 app.post("/api/recommendations/explain", rest("explain_recommendation"));
 app.post("/api/analytics/patterns", rest("analyze_patterns"));

@@ -307,6 +307,30 @@ async function main() {
     if (badCity.status !== 400) fail(`networking took a one-letter city (status ${badCity.status})`);
     console.log(`✓ networking offline (${net.browse.length} site links, ${net.pickedBy}, ${net.reason ?? "no reason given"})`);
 
+    // Get ready for one event, and the notes after it: one model call each, read back into what the page shows.
+    const event = {
+      title: "Geelong nurses' networking night",
+      url: "https://www.example.com/events/1",
+      kind: "Networking",
+      when: "Thursday 10 December 2026",
+      place: "Geelong",
+    };
+    const prepRes = await mustPost("/api/networking/prep", { field: "Registered Nurse", event });
+    if (!prepRes.prep?.intro || prepRes.prep.questions?.length !== 3) fail(`Get ready came back wrong: ${JSON.stringify(prepRes).slice(0, 300)}`);
+    const badEvent = await post("/api/networking/prep", { field: "Registered Nurse", event: { ...event, url: "javascript:alert(1)" } });
+    if (badEvent.status !== 400) fail(`Get ready took a link that isn't a web page (status ${badEvent.status})`);
+    const followRes = await mustPost("/api/networking/follow-up", {
+      field: "Registered Nurse",
+      event,
+      people: [{ name: "Priya Shah", note: "falls audits" }, { name: "Tom" }],
+    });
+    if (followRes.notes?.length !== 2 || followRes.notes[0]?.name !== "Priya Shah" || !followRes.notes[1]?.note) {
+      fail(`follow-up notes came back wrong: ${JSON.stringify(followRes).slice(0, 300)}`);
+    }
+    const nobody = await post("/api/networking/follow-up", { field: "Registered Nurse", event, people: [] });
+    if (nobody.status !== 400) fail(`a follow-up for nobody wasn't refused (status ${nobody.status})`);
+    console.log("✓ networking Get ready and follow-up notes offline");
+
     const pathway = await mustPost("/api/learning/pathway", { field: "Software Engineering", weeks: 2 });
     const p = pathway.pathway;
     if (!p || !Array.isArray(p.targets) || p.targets.length === 0) {

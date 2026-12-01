@@ -137,6 +137,16 @@ function shapedMock(req: InferRequest): unknown | null {
       score: 5,
     };
   }
+  if (req.task === "grow.event_follow_up") {
+    // A note for each person the prompt lists, so offline mode matches them back the way live mode does.
+    const names = [...text.matchAll(/^\d+\. (.+?)(?: \(their notes: .*\))?$/gm)].map((m) => m[1]!);
+    return {
+      notes: names.map((name) => ({
+        name,
+        note: `(mock) Hi ${name.split(" ")[0]}, good to meet you at the event. I'd like to stay in touch.`,
+      })),
+    };
+  }
   if (req.task === "interview.final_evaluation") {
     const base = mockFor(req.task) as Record<string, unknown>;
     if (text.includes('"storyBank"')) {
@@ -452,6 +462,18 @@ function mockFor(task: string): unknown {
 
     case "brand.sites":
       return { sites: [{ id: "1", domain: "python.org" }, { id: "2", domain: null }] };
+
+    case "grow.event_prep":
+      return {
+        intro: "(mock) I'm in my graduate year on a busy surgical ward and moving towards community care. Ask me about the falls audit I ran.",
+        questions: [
+          "(mock) What does the first year in your team look like?",
+          "(mock) What did you have to learn on the job that study didn't cover?",
+          "(mock) What has changed most in your work this year?",
+        ],
+        beforeYouGo: "(mock) Look up the host organisation's latest project.",
+        missing: null,
+      };
 
     case "study.next_drill":
       return {

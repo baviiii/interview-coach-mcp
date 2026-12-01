@@ -236,6 +236,16 @@ what the listing itself says. Every page also gets links to each event site's ow
 city. Saved as `networking`, one per city (the city is the saved row's `level`); a refresh that finds less for the
 same city keeps the saved one. A build whose searches all ran today doesn't count against the hourly limit.
 
+Either side of one event on that page (`domain/event-prep.ts`), one model call each and no searches:
+`prep_event` / `POST /api/networking/prep` ("Get ready") takes the event as the page shows it (title, link, kind,
+date, place, the listing's words) and writes what the learner says when someone asks what they do, in the first
+person and from their own résumé and practice stories only, three questions for the people there and one thing to
+look up first. Saved as `event_prep` with the event's link as its subject. `follow_up_event` /
+`POST /api/networking/follow-up` takes the event and up to five people the learner met, each with their own notes,
+and writes a short note to each for a LinkedIn invitation; it saves nothing, as the site keeps the notes with the
+learner's plan (CareerCraft's `event_plans`). The event in either request is only a description; who the learner
+is comes from their sign-in.
+
 It is built to work on an **empty database**. Every piece degrades instead of failing:
 
 | Situation | Old behaviour | Now |
@@ -530,6 +540,8 @@ src/
 | `POST /api/resources/rank` | `rank_learning_resources` |
 | `POST /api/resources/kit` | `build_resource_kit` |
 | `POST /api/networking` | `build_networking` |
+| `POST /api/networking/prep` | `prep_event` |
+| `POST /api/networking/follow-up` | `follow_up_event` |
 | `POST /api/recommendations/explain` | `explain_recommendation` |
 | `POST /api/analytics/patterns` | `analyze_patterns` |
 | `POST /api/analytics/weekly` | `weekly_insight` |

@@ -14,7 +14,8 @@ import {
   rankedNet,
   type Networking,
 } from "../domain/networking.js";
-import { networkingPrompt } from "../domain/prompts.js";
+import { readNotes, readPrep } from "../domain/event-prep.js";
+import { eventPrepPrompt, followUpPrompt, networkingPrompt } from "../domain/prompts.js";
 import { kitGaps, kitRank } from "../domain/resource-kit.js";
 import * as S from "../schemas.js";
 import { err, ok, techJob } from "./_util.js";
@@ -197,6 +198,79 @@ export function registerNetworkingTools(server: McpServer, deps: ToolDeps): void
           picks: netCount(built),
         },
       });
+    },
+  );
+
+  // ── prep_event ──────────────────────────────────────────────────────────
+  server.registerTool(
+    "prep_event",
+    {
+      title: "Get the learner ready for one networking event",
+      description:
+        "Networking → Get ready, for one event on the learner's page: what they'll say when someone asks what they do (first person, from their own résumé and practice stories only), questions to ask the people there, and one thing to look up first. The event is only a description, from the page; who the learner is comes from their sign-in. One model call, no searches. Saved against the event's link, so the page opens on it.",
+      inputSchema: S.eventPrepInput,
+    },
+    async (args) => {
+      const ctx = await assembleLearnerContext(auth.db, auth.userId, { field: args.field });
+      const field = (args.field ?? ctx.goal?.targetField ?? ctx.targetField ?? ctx.job?.title)?.trim();
+      if (!field) return err("Which job is this for? Pass `field`, or set a career goal first.");
+      const level = args.seniority?.trim() || ctx.goal?.seniority || ctx.targetSeniority || null;
+
+      const { system, user, schema } = eventPrepPrompt({ field, level, event: args.event, ctx });
+      const res = await horus.infer({
+        task: "grow.event_prep",
+        system,
+        messages: [{ role: "user", content: user }],
+        schema,
+        schemaName: "EventPrep",
+        model: "deep",
+        temperature: 0.4,
+        userRef: auth.userId,
+        userToken: auth.jwt,
+      });
+      const prep = readPrep(res.data);
+      if (!prep) return err("The coach couldn't get this ready just now. Try again in a moment.");
+
+      // The exact link and job go in too: the subject is filed lower-cased and shortened, so the
+      // site only shows a saved one for the event (and job) it was written for.
+      const recommendationId = await saveResult(auth.db, auth.userId, {
+        type: "event_prep",
+        title: `Get ready: ${args.event.title}`,
+        subject: args.event.url,
+        payload: { prep, url: args.event.url, field, preparedAt: new Date().toISOString() },
+      });
+      return ok({ prep, field, recommendationId, _meta: { model: res.model } });
+    },
+  );
+
+  // ── follow_up_event ─────────────────────────────────────────────────────
+  server.registerTool(
+    "follow_up_event",
+    {
+      title: "Write a note to each person the learner met at an event",
+      description:
+        "Networking, after an event: a short note for each person the learner met (at most five), to send with a LinkedIn invitation, from what they noted about each. Never invents what was said. One model call; not saved here, as the site keeps the notes with the event.",
+      inputSchema: S.eventFollowUpInput,
+    },
+    async (args) => {
+      // The page sends the job; only without one is the learner's context read for it.
+      const ctx = args.field ? null : await assembleLearnerContext(auth.db, auth.userId, {});
+      const field = args.field?.trim() || ctx?.goal?.targetField || ctx?.targetField || null;
+      const { system, user, schema } = followUpPrompt({ field, event: args.event, people: args.people });
+      const res = await horus.infer({
+        task: "grow.event_follow_up",
+        system,
+        messages: [{ role: "user", content: user }],
+        schema,
+        schemaName: "FollowUpNotes",
+        model: "fast",
+        temperature: 0.5,
+        userRef: auth.userId,
+        userToken: auth.jwt,
+      });
+      const notes = readNotes(res.data, args.people);
+      if (!notes.length) return err("The coach couldn't write these just now. Try again in a moment.");
+      return ok({ notes, _meta: { model: res.model } });
     },
   );
 }

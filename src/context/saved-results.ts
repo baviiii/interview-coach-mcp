@@ -29,7 +29,9 @@ export type SavedResultType =
   | "weekly_insight"
   | "pattern_analysis"
   | "resource_kit"
-  | "networking";
+  | "networking"
+  /** Networking → Get ready for one event; its subject is the event's link, not a job. */
+  | "event_prep";
 
 /**
  * How a subject (or level) is stored and looked up: trimmed, spaces collapsed,
