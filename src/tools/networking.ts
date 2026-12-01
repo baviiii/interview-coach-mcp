@@ -14,8 +14,15 @@ import {
   rankedNet,
   type Networking,
 } from "../domain/networking.js";
+import {
+  applyCommunityPicks,
+  communityCandidates,
+  communitySearches,
+  rankedCommunities,
+  type Communities,
+} from "../domain/communities.js";
 import { readNotes, readPrep } from "../domain/event-prep.js";
-import { eventPrepPrompt, followUpPrompt, networkingPrompt } from "../domain/prompts.js";
+import { communitiesPrompt, eventPrepPrompt, followUpPrompt, networkingPrompt } from "../domain/prompts.js";
 import { kitGaps, kitRank } from "../domain/resource-kit.js";
 import * as S from "../schemas.js";
 import { err, ok, techJob } from "./_util.js";
@@ -197,6 +204,113 @@ export function registerNetworkingTools(server: McpServer, deps: ToolDeps): void
           candidates: candidates.length,
           picks: netCount(built),
         },
+      });
+    },
+  );
+
+  // ── find_communities ────────────────────────────────────────────────────
+  server.registerTool(
+    "find_communities",
+    {
+      title: "Find online groups to join for the learner's job",
+      description:
+        "Networking → Groups to join, for the learner's job near their city (or online): the Facebook groups, subreddits and LinkedIn groups where people in the job talk, the city's first, then Australia's. Found with the web search (group pages are never fetched) and chosen by the coach, which can only pick what the searches returned. Saved, so the site opens on it.",
+      inputSchema: S.networkingInput,
+    },
+    async (args) => {
+      const ctx = await assembleLearnerContext(auth.db, auth.userId, { field: args.field });
+      const field = (args.field ?? ctx.goal?.targetField ?? ctx.targetField ?? ctx.job?.title)?.trim();
+      if (!field) return err("Which job is this for? Pass `field`, or set a career goal first.");
+      const known = cityOf(args.city);
+      const city = /^online$/i.test(args.city) ? "Online" : (known?.name ?? args.city);
+      const level = args.seniority?.trim() || ctx.goal?.seniority || ctx.targetSeniority || null;
+      const planned = communitySearches({ field, city });
+      // As for events: only searches that haven't run today count towards the hour's allowance.
+      if (planned.some((s) => !isCached(s, NET_RESULTS)) && !allowNewSearch(`groups:${auth.userId}`)) {
+        return err("You've looked for groups a few times in the last hour. Try again a little later.");
+      }
+
+      const found = await Promise.all(planned.map((s) => cachedSearch(s, NET_RESULTS)));
+      const candidates = communityCandidates({ searches: found, city, state: known?.state });
+      const searchesFailed = found.length > 0 && found.every((f) => f.failed);
+
+      let groups: Communities["groups"] = [];
+      let pickedBy: Communities["pickedBy"] = "none";
+      let reason: string | undefined;
+      let model: string | undefined;
+      if (candidates.length) {
+        try {
+          const { system, user, schema } = communitiesPrompt({ field, level, city, state: known?.state, candidates });
+          const res = await horus.infer({
+            task: "grow.pick_communities",
+            system,
+            messages: [{ role: "user", content: user }],
+            schema,
+            schemaName: "Communities",
+            model: "fast",
+            temperature: 0.2,
+            userRef: auth.userId,
+            userToken: auth.jwt,
+          });
+          const applied = applyCommunityPicks(candidates, res.data);
+          if (!applied.answered || (applied.named > 0 && applied.picked === 0)) {
+            throw new Error("the coach's answer named no candidate");
+          }
+          // An empty answer is the coach's verdict: nothing good enough.
+          groups = applied.groups;
+          pickedBy = groups.length ? "coach" : "none";
+          model = res.model;
+        } catch {
+          groups = rankedCommunities(candidates);
+          pickedBy = "ranked";
+          reason = "in the search engine's order: the coach couldn't review these";
+        }
+      }
+      if (groups.length === 0) {
+        pickedBy = "none";
+        reason = searchesFailed
+          ? "the web search is unavailable right now"
+          : candidates.length
+            ? "nothing good enough turned up"
+            : "no groups for the job turned up";
+      }
+
+      const communities: Communities = { field, city, groups, pickedBy, ...(reason && { reason }), builtAt: new Date().toISOString() };
+
+      // As for events: a refresh never swaps the saved groups for fewer, for the same city.
+      if (pickedBy !== "coach") {
+        const current = await latestSaved<{ communities?: { pickedBy?: unknown; city?: unknown } }>(
+          auth.db,
+          auth.userId,
+          "net_communities",
+          field,
+          city,
+        );
+        const had = current?.payload?.communities;
+        if (had && had.city === city && kitRank(had.pickedBy) > kitRank(pickedBy)) {
+          return err(
+            searchesFailed
+              ? "The web search is unavailable right now, so your saved groups are unchanged. Try again later."
+              : "Nothing new turned up just now, so your saved groups are unchanged.",
+          );
+        }
+      }
+
+      const recommendationId =
+        pickedBy === "none"
+          ? null
+          : await saveResult(auth.db, auth.userId, {
+              type: "net_communities",
+              title: `Groups to join: ${field}, ${city}`,
+              subject: field,
+              level: city,
+              payload: { communities },
+            });
+
+      return ok({
+        communities,
+        recommendationId,
+        _meta: { ...(model && { model }), searches: planned.length, searchesFailed, candidates: candidates.length, picks: groups.length },
       });
     },
   );

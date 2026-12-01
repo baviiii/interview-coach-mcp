@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { FRAMEWORK_IDS, NSW_LEVELS } from "./domain/competencies.js";
 import { FOLLOW_UP_MAX } from "./domain/event-prep.js";
+import { SOURCE_MAX } from "./domain/linkedin.js";
 import { ROUND_TYPES } from "./domain/interview-loop.js";
 
 /** Tool input shapes (ZodRawShape — plain objects of zod validators, as the
@@ -249,6 +250,25 @@ export const eventFollowUpInput = {
     .array(z.object({ name: z.string().trim().min(1).max(80), note: z.string().trim().max(300).optional() }))
     .min(1)
     .max(FOLLOW_UP_MAX),
+};
+
+/**
+ * Craft → LinkedIn. Both texts describe the learner and come from them (the
+ * site turns a saved résumé into text, and reads LinkedIn's "Save to PDF"
+ * file in the browser); who the learner is comes from their sign-in.
+ */
+export const linkedinInput = {
+  field: z.string().trim().min(1).max(100).optional().describe(JOB_HELP),
+  seniority: z.string().trim().max(60).optional(),
+  resume: z.string().trim().max(SOURCE_MAX).optional().describe("Their résumé as text"),
+  /** The résumé's name in My Résumés, to show on the page. */
+  resumeName: z.string().trim().max(120).optional(),
+  linkedin: z
+    .string()
+    .trim()
+    .max(SOURCE_MAX)
+    .optional()
+    .describe('Their LinkedIn as it is now: the text of LinkedIn\'s "Save to PDF", or what they pasted'),
 };
 
 export const analyzePatternsInput = {

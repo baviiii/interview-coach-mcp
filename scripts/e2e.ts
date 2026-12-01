@@ -307,6 +307,16 @@ async function main() {
     if (badCity.status !== 400) fail(`networking took a one-letter city (status ${badCity.status})`);
     console.log(`✓ networking offline (${net.browse.length} site links, ${net.pickedBy}, ${net.reason ?? "no reason given"})`);
 
+    // Groups to join offline: no web search, so no groups, and the answer says why.
+    const groupsRes = await mustPost("/api/networking/groups", { field: "Registered Nurse", city: "Geelong VIC" });
+    const comm = groupsRes.communities;
+    if (!comm || !Array.isArray(comm.groups) || comm.city !== "Geelong") fail(`groups came back wrong: ${JSON.stringify(groupsRes).slice(0, 300)}`);
+    if (comm.pickedBy === "none" && !comm.reason) fail("an empty groups answer must say why");
+    if (groupsRes._meta?.searches !== 5) fail(`groups planned ${groupsRes._meta?.searches} searches, not 5`);
+    const onlineGroups = await mustPost("/api/networking/groups", { field: "Registered Nurse", city: "Online" });
+    if (onlineGroups._meta?.searches !== 3) fail(`online groups planned ${onlineGroups._meta?.searches} searches, not 3`);
+    console.log(`✓ groups to join offline (${comm.groups.length} groups, ${comm.pickedBy}, ${comm.reason ?? "no reason given"})`);
+
     // Get ready for one event, and the notes after it: one model call each, read back into what the page shows.
     const event = {
       title: "Geelong nurses' networking night",
@@ -330,6 +340,18 @@ async function main() {
     const nobody = await post("/api/networking/follow-up", { field: "Registered Nurse", event, people: [] });
     if (nobody.status !== 400) fail(`a follow-up for nobody wasn't refused (status ${nobody.status})`);
     console.log("✓ networking Get ready and follow-up notes offline");
+
+    // Craft → LinkedIn: one model call, read back into what the page shows; too little to write from is refused.
+    const resumeText =
+      "Registered Nurse, Bayside Private Hospital, 2025 to now. Surgical ward, falls audit, patient education. Bachelor of Nursing, Flinders University.";
+    const liRes = await mustPost("/api/linkedin", { field: "Registered Nurse", resume: resumeText, resumeName: "Nursing CV" });
+    if (liRes.linkedin?.headlines?.length !== 3 || !liRes.linkedin.about || liRes.from?.resume !== "Nursing CV") {
+      fail(`LinkedIn came back wrong: ${JSON.stringify(liRes).slice(0, 300)}`);
+    }
+    if (liRes.linkedin.fixes.length !== 0) fail("LinkedIn fixes came back without the learner's LinkedIn");
+    const tooLittle = await post("/api/linkedin", { field: "Registered Nurse", resume: "Nurse." });
+    if (tooLittle.status !== 400) fail(`LinkedIn wrote from almost nothing (status ${tooLittle.status})`);
+    console.log("✓ LinkedIn offline");
 
     const pathway = await mustPost("/api/learning/pathway", { field: "Software Engineering", weeks: 2 });
     const p = pathway.pathway;

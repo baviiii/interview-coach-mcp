@@ -217,6 +217,37 @@ export function networkingShape(): JsonSchema {
   });
 }
 
+/** communitiesPrompt: the online groups worth joining, best first. */
+export function communitiesShape(): JsonSchema {
+  return obj({
+    picks: list(
+      obj({
+        id: str("a candidate's id, exactly, e.g. C4"),
+        why: str("one sentence to the learner: why this group, for them"),
+      }),
+    ),
+  });
+}
+
+/** linkedinPrompt: the learner's LinkedIn profile, part by part, in the order LinkedIn shows it. */
+export function linkedinShape(): JsonSchema {
+  return obj({
+    headlines: list(str("at most 220 characters, the job first")),
+    about: str("3 to 5 short paragraphs, first person"),
+    roles: list(
+      obj({
+        title: str("exactly as their record has it"),
+        company: str("exactly as their record has it"),
+        text: str("first person; lines starting with \"• \""),
+        skills: list(str()),
+      }),
+    ),
+    skills: list(str("a skill their own record shows")),
+    openTo: list(str("a job title")),
+    fixes: list(obj({ what: str("the part, and what's wrong with it"), fix: str("what to do, starting with a verb") })),
+  });
+}
+
 /** eventPrepPrompt: Networking → Get ready, for one event. */
 export function eventPrepShape(): JsonSchema {
   return obj({

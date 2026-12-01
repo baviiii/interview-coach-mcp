@@ -236,6 +236,16 @@ what the listing itself says. Every page also gets links to each event site's ow
 city. Saved as `networking`, one per city (the city is the saved row's `level`); a refresh that finds less for the
 same city keeps the saved one. A build whose searches all ran today doesn't count against the hourly limit.
 
+Groups to join: `find_communities` / `POST /api/networking/groups` takes the same `field`, `seniority` and `city`.
+Five web searches, each on one site (Facebook and Reddit in the city, then Facebook, Reddit and LinkedIn across
+Australia; the Australian ones are shared by everyone going for the job), become one candidate per group. Code, not
+the model, decides which links are a group's own page (a Facebook or LinkedIn post isn't; a Reddit thread counts
+for its subreddit and is kept as a taste of what's asked there), reads a group's size and whether it's private from
+the result's own text, and leaves out groups for another city, state or country (`domain/communities.ts`). No group
+page is ever fetched. One model call picks the groups worth joining by id and says why. Saved as
+`net_communities`, one per city, with the same never-fewer rule; its own hourly allowance. The site adds each
+platform's own search for the job (Facebook groups, the city's subreddit, LinkedIn groups, Threads).
+
 Either side of one event on that page (`domain/event-prep.ts`), one model call each and no searches:
 `prep_event` / `POST /api/networking/prep` ("Get ready") takes the event as the page shows it (title, link, kind,
 date, place, the listing's words) and writes what the learner says when someone asks what they do, in the first
@@ -245,6 +255,15 @@ look up first. Saved as `event_prep` with the event's link as its subject. `foll
 and writes a short note to each for a LinkedIn invitation; it saves nothing, as the site keeps the notes with the
 learner's plan (CareerCraft's `event_plans`). The event in either request is only a description; who the learner
 is comes from their sign-in.
+
+**LinkedIn** (Craft → LinkedIn): `write_linkedin` / `POST /api/linkedin` takes `field`, `seniority`, the learner's
+résumé as text (`resume`, with its name in My Résumés) and, optionally, their LinkedIn as it is now (`linkedin`: the
+text of LinkedIn's "Save to PDF", read in the browser, or what they pasted); each at most 15,000 characters, and
+only descriptions of the learner, who comes from their sign-in. One model call (`domain/linkedin.ts`) writes three
+headlines, an About section, each job rewritten for LinkedIn with its skills, up to fifteen skills (the first five as
+Top skills), job titles for Open to work and, only when their LinkedIn was given, what to fix on it. Code holds the
+answer to LinkedIn's own limits (a headline that runs over loses its last parts, never half a word) and keeps a job
+only when its employer is in what the learner gave. Saved as `linkedin_profile`, without the texts it was written from.
 
 It is built to work on an **empty database**. Every piece degrades instead of failing:
 
@@ -540,8 +559,10 @@ src/
 | `POST /api/resources/rank` | `rank_learning_resources` |
 | `POST /api/resources/kit` | `build_resource_kit` |
 | `POST /api/networking` | `build_networking` |
+| `POST /api/networking/groups` | `find_communities` |
 | `POST /api/networking/prep` | `prep_event` |
 | `POST /api/networking/follow-up` | `follow_up_event` |
+| `POST /api/linkedin` | `write_linkedin` |
 | `POST /api/recommendations/explain` | `explain_recommendation` |
 | `POST /api/analytics/patterns` | `analyze_patterns` |
 | `POST /api/analytics/weekly` | `weekly_insight` |

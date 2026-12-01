@@ -143,7 +143,7 @@ export const AU_CITIES: ReadonlyArray<{ name: string; state: string }> = [
 ];
 
 /** Cities overseas that turn up in Australian searches: an event there is never near. */
-const OVERSEAS = ["London", "New York", "San Francisco", "Singapore", "Auckland", "Wellington", "Toronto", "Dubai", "Bangalore"];
+export const OVERSEAS = ["London", "New York", "San Francisco", "Singapore", "Auckland", "Wellington", "Toronto", "Dubai", "Bangalore"];
 
 /** Humanitix and Luma have a page per city for these (checked 2026-11-29). */
 const HUMANITIX_CITIES = new Set([
@@ -153,7 +153,7 @@ const HUMANITIX_CITIES = new Set([
 const LUMA_CITIES = new Set(["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth", "Darwin"]);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const mentions = (text: string, name: string) => new RegExp(`\\b${escapeRe(name)}\\b`, "i").test(text);
+export const mentions = (text: string, name: string) => new RegExp(`\\b${escapeRe(name)}\\b`, "i").test(text);
 
 /** The Australian city in a profile's location ("Sydney NSW", "Melbourne, VIC 3000"), or null ("Remote"). */
 export function cityOf(raw: string | null | undefined): { name: string; state: string } | null {

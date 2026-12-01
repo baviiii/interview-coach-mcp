@@ -137,6 +137,11 @@ function shapedMock(req: InferRequest): unknown | null {
       score: 5,
     };
   }
+  if (req.task === "grow.pick_communities") {
+    // The first few groups the prompt lists, so offline mode fills the section the way live mode does.
+    const ids = [...text.matchAll(/^\[(C\d+)\]/gm)].map((m) => m[1]!).slice(0, 3);
+    return { picks: ids.map((id) => ({ id, why: "(mock) People going for the same job ask and answer questions here." })) };
+  }
   if (req.task === "grow.event_follow_up") {
     // A note for each person the prompt lists, so offline mode matches them back the way live mode does.
     const names = [...text.matchAll(/^\d+\. (.+?)(?: \(their notes: .*\))?$/gm)].map((m) => m[1]!);
@@ -462,6 +467,20 @@ function mockFor(task: string): unknown {
 
     case "brand.sites":
       return { sites: [{ id: "1", domain: "python.org" }, { id: "2", domain: null }] };
+
+    case "craft.linkedin":
+      return {
+        headlines: [
+          "(mock) Registered Nurse | Graduate year on a surgical ward",
+          "(mock) Registered Nurse | Medication safety and patient education",
+          "(mock) Graduate Registered Nurse",
+        ],
+        about: "(mock) I'm a registered nurse in my graduate year.\n\nI've worked on a busy surgical ward.",
+        roles: [],
+        skills: ["(mock) Patient assessment", "(mock) Medication safety"],
+        openTo: ["(mock) Registered Nurse"],
+        fixes: [],
+      };
 
     case "grow.event_prep":
       return {
