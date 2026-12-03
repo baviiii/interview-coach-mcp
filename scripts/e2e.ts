@@ -267,11 +267,11 @@ async function main() {
     console.log(`✓ resources with an empty catalogue (${ranked.resources.length}, unsourced=${ranked.unsourced})`);
 
     // Learning → Resources offline: no web search, a mock model that names no
-    // candidate. The kit still comes back whole, every link a real https page,
-    // saying how it was chosen.
+    // candidate and no shelf. The kit still comes back whole, every link a real
+    // https page, saying how it was chosen.
     const kitRes = await mustPost("/api/resources/kit", { field: "Registered Nurse", seniority: "Graduate" });
     const kit = kitRes.kit;
-    if (!kit || !Array.isArray(kit.gaps) || !Array.isArray(kit.official) || !Array.isArray(kit.suggested)) {
+    if (!kit || !Array.isArray(kit.gaps) || !Array.isArray(kit.official) || !Array.isArray(kit.shelf) || !Array.isArray(kit.suggested)) {
       fail(`resource kit is missing a section: ${JSON.stringify(kitRes).slice(0, 300)}`);
     }
     const kitLinks: any[] = [
@@ -279,15 +279,15 @@ async function main() {
       ...kit.gaps.flatMap((g: any) => g.picks),
       ...kit.official,
       ...kit.guides,
-      ...kit.interviews,
-      ...kit.people,
+      ...kit.shelf,
       ...kit.suggested,
     ].filter(Boolean);
     if (kitLinks.length === 0) fail(`resource kit came back empty offline: ${JSON.stringify(kit).slice(0, 300)}`);
     const badLink = kitLinks.find((l) => !/^https:\/\//.test(String(l.url)));
     if (badLink) fail(`resource kit link isn't a web page: ${JSON.stringify(badLink)}`);
     if (!["coach", "ranked", "suggested"].includes(kit.pickedBy)) fail(`resource kit says it was picked by "${kit.pickedBy}"`);
-    if (kitRes._meta?.searches < 4) fail(`resource kit planned only ${kitRes._meta?.searches} searches`);
+    if (!(kitRes._meta?.searches >= 1)) fail(`resource kit planned only ${kitRes._meta?.searches} searches`);
+    if (kitRes._meta?.shelf?.kept !== kit.shelf.length) fail(`resource kit's shelf count is off: ${JSON.stringify(kitRes._meta?.shelf)}`);
     console.log(`✓ resource kit offline (${kitLinks.length} links, ${kit.pickedBy}, ${kit.reason ?? "no reason given"})`);
 
     // Grow → Networking offline: no web search, so no events, but the page still

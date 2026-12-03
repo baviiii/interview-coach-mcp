@@ -2,28 +2,29 @@
  * The resource kit: Learning → Resources.
  *
  * Guidance names a learner's gaps; the kit hands over the material for each
- * one, and the things anyone going for the job keeps coming back to: its
- * professional bodies and standards, Faircopy's Australian career guides, the
- * best guides to its interviews, and the places people in the job talk. Study
- * stays the place for lessons and drills on one skill at a time.
+ * one, the job's bodies and Faircopy's Australian career guides, and a shelf
+ * of what people in the job keep coming back to (its books, courses, practice
+ * and references: see shelf.ts). Study stays the place for lessons and drills
+ * on one skill at a time, and Networking for the people in the job.
  *
  * The rules live here, with no network: which searches a kit runs, how the
  * candidates are numbered for the coach, and how its picks are checked. The
- * coach only ever names a numbered candidate, so every link in a kit is a page
- * a search or the career library really returned.
+ * coach only ever names a numbered candidate, so every link outside the shelf
+ * is a page a search or the career library really returned.
  */
 
 import { siteOf, type WebResult } from "../adapters/web-search/port.js";
 import type { ResearchSnippet } from "../adapters/research/port.js";
 import { normaliseUrl } from "../context/resources.js";
+import type { ShelfItem } from "./shelf.js";
 import { DISCUSSION_SITES } from "./web-sources.js";
 
-/** The kit's sections after "start with this" and the gaps, in page order. */
-export const KIT_SHELVES = ["official", "guides", "interviews", "people"] as const;
+/** The kit's sections found by search, after "start with this" and the gaps, in page order. */
+export const KIT_SHELVES = ["official", "guides"] as const;
 export type KitShelf = (typeof KIT_SHELVES)[number];
 
-/** Most picks a section keeps. The career library gets the most room: only Faircopy has it. */
-export const SHELF_MAX: Record<KitShelf, number> = { official: 3, guides: 4, interviews: 3, people: 3 };
+/** Most picks a section keeps. */
+export const SHELF_MAX: Record<KitShelf, number> = { official: 2, guides: 2 };
 export const PICKS_PER_GAP = 2;
 export const MAX_GAPS = 3;
 export const MAX_TIPS = 3;
@@ -31,8 +32,18 @@ export const MAX_TIPS = 3;
 export const KIT_KINDS = ["guide", "course", "standard", "reference", "discussion", "community", "tool"] as const;
 export type KitKind = (typeof KIT_KINDS)[number];
 
+/** What a pick costs, and when it's worth the learner's time; the shelf says the same. */
+export const PICK_COSTS = ["free", "free-tier", "through-work", "paid"] as const;
+export const PICK_WHEN = ["now", "next", "later"] as const;
+
+/** The value when it's one of `allowed` (any case, trimmed); otherwise undefined. */
+export function oneOf<T extends string>(raw: unknown, allowed: readonly T[]): T | undefined {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
 /** Where a candidate came from. The page shows it with every pick. */
-export type KitSource = "web" | "career-library" | "hacker-news" | "reddit";
+export type KitSource = "web" | "career-library";
 
 /** One gap the kit finds material for. */
 export interface KitGap {
@@ -71,6 +82,12 @@ export interface KitPick {
   publishedDate?: string;
   /** For "start with this": the gap (from 1) whose search found it, so the page can say what it closes. */
   forGap?: number;
+  /** What they'll be able to do after it. The coach's lines, so absent when it couldn't review the kit. */
+  get?: string;
+  /** About how long it takes, in words. */
+  effort?: string;
+  cost?: (typeof PICK_COSTS)[number];
+  when?: (typeof PICK_WHEN)[number];
 }
 
 export interface KitTip {
@@ -97,14 +114,19 @@ export interface ResourceKit {
   gaps: Array<KitGap & { picks: KitPick[] }>;
   official: KitPick[];
   guides: KitPick[];
-  interviews: KitPick[];
-  people: KitPick[];
   /** A skill to watch one video lesson on first; the site finds the video through Study's search. */
   watchSkill: string | null;
   tips: KitTip[];
+  /** Books, courses, practice and references the coach named, each one checked (shelf.ts). */
+  shelf: ShelfItem[];
   /** Only when nothing turned up anywhere: the coach's own suggestions, labelled as such. */
   suggested: KitSuggestion[];
-  /** "coach": chosen by the coach; "ranked": in the searches' order (the coach was unavailable); "suggested": nothing turned up; "none": nothing at all. */
+  /**
+   * How the search picks were chosen. "coach": by the coach; "ranked": in the
+   * searches' order (the coach was unavailable); "suggested": nothing turned up,
+   * so the coach's own suggestions; "none": no search picks (there may still be
+   * a shelf).
+   */
   pickedBy: "coach" | "ranked" | "suggested" | "none";
   reason?: string;
   builtAt: string;
@@ -196,41 +218,21 @@ function fixAction(fix: string): string {
 }
 
 /**
- * The searches a kit runs: one per gap, then the job's references (bodies, and
- * what people keep open), its interviews, and its people (forums, and the
- * groups themselves). Eight at most, about US$0.06 on AWS.
+ * The searches a kit runs: one per gap, then one for the bodies that register,
+ * license or represent the job in the market (they change, and a model's
+ * memory of them is weakest). Four at most, about US$0.03 on AWS. What people
+ * in the job keep open is on the shelf, which the coach names and code checks;
+ * their interviews and their people have their own pages (Interview Prep and
+ * Networking).
  */
 export function kitSearches(field: string, market: string, gaps: KitGap[]): KitSearch[] {
   const job = field.trim();
   return [
     ...gaps.map((g, i) => ({ for: { gap: i + 1 }, query: gapQuery(g, job), excludeDomains: KIT_EXCLUDED_SITES })),
-    // Two for the job's references: the bodies that register or represent it, and
-    // what people in it keep open. One search for both found job ads (2026-11-28).
     {
       for: { shelf: "official" as const },
       query: `${job} ${market} professional body, registration or association`,
       excludeDomains: KIT_EXCLUDED_SITES,
-    },
-    {
-      for: { shelf: "official" as const },
-      query: `${job} essential references, standards and official documentation`,
-      excludeDomains: KIT_EXCLUDED_SITES,
-    },
-    {
-      for: { shelf: "interviews" as const },
-      query: `${job} interview questions and how to prepare ${market}`,
-      excludeDomains: KIT_EXCLUDED_SITES,
-    },
-    {
-      for: { shelf: "people" as const },
-      query: `${job} ${market} career advice from people in the job`,
-      includeDomains: DISCUSSION_SITES,
-    },
-    {
-      for: { shelf: "people" as const },
-      query: `${job} ${market} professional community, network or meetup`,
-      // Forums have the search above; this one is for the bodies and groups themselves.
-      excludeDomains: [...KIT_EXCLUDED_SITES, "reddit.com"],
     },
   ].map((s) => ({ ...s, query: s.query.replace(/\s+/g, " ").trim().slice(0, 200) }));
 }
@@ -240,15 +242,10 @@ export function kitSearches(field: string, market: string, gaps: KitGap[]): KitS
 const isDiscussionSite = (site: string) =>
   DISCUSSION_SITES.some((d) => site === d || site.endsWith(`.${d}`));
 
-/**
- * Every search's results, then the career library, then community posts
- * (Hacker News for tech jobs, Reddit where it answers), numbered once and
- * without repeats.
- */
+/** Every search's results, then the career library, numbered once and without repeats. */
 export function kitCandidates(args: {
   searches: Array<{ for: KitSearchFor; results: WebResult[] }>;
   library: ResearchSnippet[];
-  community: ResearchSnippet[];
   /** Links the learner has finished: never offered again. */
   done: Set<string>;
   perSearch?: number;
@@ -288,21 +285,6 @@ export function kitCandidates(args: {
       foundFor: { shelf: "guides" },
     });
   }
-  for (const s of args.community.slice(0, 6)) {
-    const site = siteOf(s.sourceUrl) || s.sourceLabel;
-    const reddit = s.sourceLabel.startsWith("r/") || /reddit\.com/i.test(s.sourceUrl);
-    // A Hacker News story links to what it shares, not to its thread: that's a page
-    // like any other, found by a search for the job's interviews (or a forum post).
-    const own = reddit || site === "news.ycombinator.com";
-    add({
-      title: clip(s.text, 140),
-      url: s.sourceUrl,
-      site,
-      snippet: [own ? s.sourceLabel : `Shared on ${s.sourceLabel}`, s.stat].filter(Boolean).join(" · "),
-      source: reddit ? "reddit" : own ? "hacker-news" : "web",
-      foundFor: { shelf: own || isDiscussionSite(site) ? "people" : "interviews" },
-    });
-  }
   return out;
 }
 
@@ -310,10 +292,8 @@ export function kitCandidates(args: {
 export function candidateGroup(c: KitCandidate, gaps: KitGap[]): string {
   if ("gap" in c.foundFor) return `For gap ${c.foundFor.gap}: ${gaps[c.foundFor.gap - 1]?.gap ?? ""}`.trim();
   return {
-    official: "Professional bodies, standards and official guidance",
+    official: "Professional bodies, registration and standards",
     guides: "CAREER LIBRARY — Faircopy's Australian career documents",
-    interviews: "Interviews for this job",
-    people: "People in the job: forums, threads, associations and communities",
   }[c.foundFor.shelf];
 }
 
@@ -324,11 +304,23 @@ function kindOf(raw: unknown, c: KitCandidate): KitKind {
   const k = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if ((KIT_KINDS as readonly string[]).includes(k)) return k as KitKind;
   if (c.source === "career-library") return "guide";
-  if (c.source === "hacker-news" || c.source === "reddit" || isDiscussionSite(c.site)) return "discussion";
+  if (isDiscussionSite(c.site)) return "discussion";
   return "guide";
 }
 
-function toPick(c: KitCandidate, why: string, kind: KitKind): KitPick {
+type PickLines = Pick<KitPick, "get" | "effort" | "cost" | "when">;
+
+/** The coach's lines on a pick, each only when it gave one that reads. */
+function linesOf(o: Record<string, unknown>): PickLines {
+  const text = (raw: unknown, n: number) => (typeof raw === "string" ? clip(withoutIds(raw), n) : "");
+  const get = text(o.get, 160);
+  const effort = text(o.effort, 60);
+  const cost = oneOf(o.cost, PICK_COSTS);
+  const when = oneOf(o.when, PICK_WHEN);
+  return { ...(get && { get }), ...(effort && { effort }), ...(cost && { cost }), ...(when && { when }) };
+}
+
+function toPick(c: KitCandidate, why: string, kind: KitKind, lines: PickLines = {}): KitPick {
   return {
     title: c.title,
     url: c.url,
@@ -337,10 +329,11 @@ function toPick(c: KitCandidate, why: string, kind: KitKind): KitPick {
     kind,
     source: c.source,
     ...(c.publishedDate && { publishedDate: c.publishedDate }),
+    ...lines,
   };
 }
 
-type Built = Pick<ResourceKit, "startWith" | "gaps" | "official" | "guides" | "interviews" | "people" | "watchSkill" | "tips">;
+type Built = Pick<ResourceKit, "startWith" | "gaps" | "official" | "guides" | "watchSkill" | "tips">;
 
 /**
  * The coach's answer as a kit: only real candidates, each used once (the first
@@ -373,7 +366,7 @@ export function applyKitPicks(
     used.add(id);
     picked += 1;
     const why = typeof o.why === "string" ? clip(withoutIds(o.why), 300) : "";
-    return toPick(c, why, kindOf(o.kind, c));
+    return toPick(c, why, kindOf(o.kind, c), linesOf(o));
   };
   const takeList = (list: unknown, max: number): KitPick[] => {
     const out: KitPick[] = [];
@@ -425,12 +418,13 @@ export function applyKitPicks(
 
 /**
  * How much a kit holds: the coach's picks, then a fallback (the search order,
- * or the coach's own suggestions), then nothing. A refresh that comes back
- * with less than the saved kit doesn't replace it.
+ * the coach's own suggestions, or a checked shelf alone), then nothing. A
+ * refresh that comes back with less than the saved kit doesn't replace it.
  */
-export function kitRank(pickedBy: unknown): number {
+export function kitRank(pickedBy: unknown, shelf?: unknown): number {
   if (pickedBy === "coach") return 2;
-  return pickedBy === "ranked" || pickedBy === "suggested" ? 1 : 0;
+  const shelved = Array.isArray(shelf) && shelf.length > 0;
+  return pickedBy === "ranked" || pickedBy === "suggested" || shelved ? 1 : 0;
 }
 
 /**
@@ -453,9 +447,7 @@ export function rankedKit(candidates: KitCandidate[], gaps: KitGap[]): Built {
     startWith: null,
     gaps: gaps.map((g, i) => ({ ...g, picks: first((c) => "gap" in c.foundFor && c.foundFor.gap === i + 1, 1) })),
     official: first(forShelf("official"), 2),
-    guides: first(forShelf("guides"), 3),
-    interviews: first(forShelf("interviews"), 2),
-    people: first(forShelf("people"), 2),
+    guides: first(forShelf("guides"), 2),
     watchSkill: gaps.find((g) => g.skill)?.skill ?? null,
     tips: [],
   };

@@ -86,6 +86,7 @@ import {
   networkingPrompt,
   realWorldBlock,
   resourceKitPrompt,
+  shelfPrompt,
   selectionCriterionPrompt,
   suggestResourcesPrompt,
   videoPickPrompt,
@@ -108,7 +109,7 @@ import { withMarket, type InferRequest, type ModelProvider } from "../src/adapte
 import { MAX_ATTEMPTS, neverRan, retryDelay, unreadableUpstream } from "../src/adapters/horus/http-client.js";
 import { searchUrl } from "../src/tools/proof.js";
 import { officialTrainingLinks, withCheckedLinks } from "../src/tools/suggested-links.js";
-import { plausibleHost, privateAddress } from "../src/adapters/research/link-check.js";
+import { decodeEntities, plausibleHost, privateAddress } from "../src/adapters/research/link-check.js";
 import { isoSeconds, regionFor, searchVideos, type YouTubeVideo } from "../src/adapters/research/youtube.js";
 import { config } from "../src/config.js";
 import { shortlistVideos, usableVideos, videoScore } from "../src/domain/video-quality.js";
@@ -132,6 +133,18 @@ import {
   withoutNegation,
   withoutSiteName,
 } from "../src/domain/resource-kit.js";
+import {
+  bookMatches,
+  carriedShelf,
+  mainTitle,
+  pageMatches,
+  readShelf,
+  sameGaps,
+  SHELF_LIMITS,
+  shelvedBook,
+  surnames,
+  titleWords,
+} from "../src/domain/shelf.js";
 import {
   applyNetPicks,
   browseLinks,
@@ -1656,27 +1669,16 @@ check("kit searches: a gap searches as its fix, a skill as something to learn, a
   assert.equal(gapQuery({ gap: "Weak Registered Nurse handover notes" }, "Registered Nurse"), "Registered Nurse handover notes");
   assert.equal(withoutNegation("No portfolio"), "portfolio");
   const planned = kitSearches("Electrician", "Australia", [{ gap: "Fault finding", skill: "Fault finding" }]);
-  assert.equal(planned.length, 6);
-  assert.deepEqual(planned[0]!.for, { gap: 1 });
-  assert.deepEqual(planned.map((s) => ("shelf" in s.for ? s.for.shelf : "gap")), [
-    "gap",
-    "official",
-    "official",
-    "interviews",
-    "people",
-    "people",
-  ]);
-  const forums = planned.filter((s) => s.includeDomains);
-  assert.equal(forums.length, 1, "one search keeps to discussion sites");
-  assert.ok(forums[0]!.includeDomains!.includes("whirlpool.net.au"));
-  assert.ok(planned[5]!.excludeDomains!.includes("reddit.com"), "the communities search isn't the forum search again");
+  assert.deepEqual(planned.map((s) => ("shelf" in s.for ? s.for.shelf : s.for)), [{ gap: 1 }, "official"]);
   for (const s of planned) {
     assert.ok(s.query.length <= 200 && !/\s{2}/.test(s.query), s.query);
-    if (!s.includeDomains) assert.ok(s.excludeDomains!.includes("youtube.com"), "videos come through YouTube's own search");
+    assert.ok(s.excludeDomains!.includes("youtube.com"), "videos come through YouTube's own search");
+    assert.equal(s.includeDomains, undefined);
   }
   assert.match(planned[1]!.query, /^Electrician Australia professional body, registration or association$/);
-  assert.match(planned[2]!.query, /^Electrician essential references/);
-  assert.equal(kitSearches("Electrician", "Australia", []).length, 5, "no gaps, no gap searches");
+  assert.equal(kitSearches("Electrician", "Australia", []).length, 1, "no gaps, no gap searches");
+  const three = [{ gap: "a" }, { gap: "b" }, { gap: "c" }];
+  assert.equal(kitSearches("Electrician", "Australia", three).length, 4, "four searches at most: the shelf is named, not searched");
 });
 
 check("a page title loses the site name tacked on its end, and nothing else", () => {
@@ -1703,11 +1705,7 @@ check("kit candidates are numbered once, without repeats or finished links, and 
   const library: ResearchSnippet[] = [
     { kind: "resource", text: "Selection criteria explained.", sourceUrl: "https://www.apsc.gov.au/guide", sourceLabel: "APSC selection guide", origin: "knowledge-index" },
     { kind: "resource", text: "Graduate pathways.", sourceUrl: "https://duckduckgo.com/?q=JSA%20report", sourceLabel: "JSA report", origin: "knowledge-index" },
-  ];
-  const community: ResearchSnippet[] = [
-    { kind: "question", text: "Ask HN: How did you get your first dev job?", sourceUrl: "https://news.ycombinator.com/item?id=9", sourceLabel: "Hacker News", stat: "120 pts" },
-    { kind: "resource", text: "Totally a guide", sourceUrl: "javascript:alert(1)", sourceLabel: "Hacker News" },
-    { kind: "question", text: "Graduate nurse tips", sourceUrl: "https://www.reddit.com/r/nursing/comments/1", sourceLabel: "r/nursing" },
+    { kind: "resource", text: "Totally a guide", sourceUrl: "javascript:alert(1)", sourceLabel: "Not a page", origin: "knowledge-index" },
   ];
   const candidates = kitCandidates({
     searches: [
@@ -1715,22 +1713,18 @@ check("kit candidates are numbered once, without repeats or finished links, and 
       { for: { shelf: "official" }, results: [kitRow("https://a.org/1#top"), kitRow("https://b.org/2", "  ")] },
     ],
     library,
-    community,
     done: new Set(["https://done.org/x"]),
   });
-  assert.deepEqual(candidates.map((c) => c.id), ["C1", "C2", "C3", "C4", "C5"]);
+  assert.deepEqual(candidates.map((c) => c.id), ["C1", "C2", "C3"]);
   assert.deepEqual(candidates.map((c) => c.url), [
     "https://a.org/1",
     "https://www.apsc.gov.au/guide",
     "https://duckduckgo.com/?q=JSA%20report",
-    "https://news.ycombinator.com/item?id=9",
-    "https://www.reddit.com/r/nursing/comments/1",
   ]);
-  assert.deepEqual(candidates.map((c) => c.source), ["web", "career-library", "career-library", "hacker-news", "reddit"]);
+  assert.deepEqual(candidates.map((c) => c.source), ["web", "career-library", "career-library"]);
   assert.equal(candidates[1]!.title, "APSC selection guide", "a library document is named by its title");
   assert.equal(candidates[2]!.site, "Career library", "a document without its own address isn't credited to the search engine");
   assert.deepEqual(candidates[1]!.foundFor, { shelf: "guides" });
-  assert.deepEqual(candidates[4]!.foundFor, { shelf: "people" });
 });
 
 check("the coach's kit keeps only real candidates, each once, a few per section", () => {
@@ -1738,24 +1732,23 @@ check("the coach's kit keeps only real candidates, each once, a few per section"
   const candidates = kitCandidates({
     searches: [
       { for: { gap: 1 }, results: [kitRow("https://a.org/1"), kitRow("https://a.org/2"), kitRow("https://a.org/3")] },
-      { for: { shelf: "official" }, results: [kitRow("https://acs.org.au/"), kitRow("https://o.org/2"), kitRow("https://o.org/3"), kitRow("https://o.org/4")] },
-      { for: { shelf: "people" }, results: [kitRow("https://www.reddit.com/r/x/1")] },
+      {
+        for: { shelf: "official" },
+        results: [kitRow("https://acs.org.au/"), kitRow("https://o.org/2"), kitRow("https://o.org/3"), kitRow("https://www.reddit.com/r/x/1")],
+      },
     ],
     library: [],
-    community: [],
     done: new Set(),
   });
   const kit = applyKitPicks(candidates, gaps, {
-    startWith: { id: "c1", kind: "guide", why: "  Start   here. " },
+    startWith: { id: "c1", kind: "guide", why: "  Start   here. ", get: "Ship a small app (C1).", effort: "About 2 hours", cost: " FREE ", when: "now" },
     gaps: [
-      { gap: 1, picks: [{ id: "C1" }, { id: "C2", kind: "course", why: "Hands-on." }, { id: "C3" }] },
+      { gap: 1, picks: [{ id: "C1" }, { id: "C2", kind: "course", why: "Hands-on.", cost: "cheap", when: "LATER" }, { id: "C3" }] },
       { gap: 7, picks: [{ id: "C3" }] },
       { gap: 1, picks: [{ id: "C3" }] },
     ],
-    official: [{ id: "C4", kind: "standard" }, { id: "C5" }, { id: "C6" }, { id: "C7" }, { id: "C99" }],
-    guides: "nonsense",
-    interviews: [{ id: "[C6]" }],
-    people: [{ id: "C8", kind: "made-up" }],
+    official: [{ id: "C4", kind: "standard" }, { id: "C5" }, { id: "C6" }, { id: "C99" }],
+    guides: [{ id: "[C6]" }, { id: "C7", kind: "made-up" }],
     watchSkill: " “Deploying a web app” ",
     tips: [
       { tip: "Deploy before you apply.", basedOn: "C2" },
@@ -1768,16 +1761,22 @@ check("the coach's kit keeps only real candidates, each once, a few per section"
   assert.equal(kit.startWith!.url, "https://a.org/1");
   assert.equal(kit.startWith!.why, "Start here.");
   assert.equal(kit.startWith!.forGap, 1, "the first thing to open says which gap's search found it");
+  assert.deepEqual(
+    [kit.startWith!.get, kit.startWith!.effort, kit.startWith!.cost, kit.startWith!.when],
+    ["Ship a small app.", "About 2 hours", "free", "now"],
+    "the coach's lines, read the way the page shows them",
+  );
   assert.equal(kit.official[0]!.forGap, undefined);
   assert.deepEqual(kit.gaps[0]!.picks.map((p) => p.url), ["https://a.org/2", "https://a.org/3"], "C1 went to startWith; two per gap");
   assert.equal(kit.gaps[0]!.picks[0]!.kind, "course");
+  assert.deepEqual([kit.gaps[0]!.picks[0]!.cost, kit.gaps[0]!.picks[0]!.when], [undefined, "later"], "a cost it can't read is left out");
+  assert.equal("get" in kit.gaps[0]!.picks[1]!, false, "no line the coach didn't write");
   assert.equal(kit.gaps[0]!.severity, "high", "the gap keeps what Guidance said about it");
   assert.deepEqual(kit.gaps[1]!.picks, [], "a gap the coach found nothing for stays, empty");
-  assert.deepEqual(kit.official.map((p) => p.url), ["https://acs.org.au/", "https://o.org/2", "https://o.org/3"]);
+  assert.deepEqual(kit.official.map((p) => p.url), ["https://acs.org.au/", "https://o.org/2"], "two at most");
   assert.equal(kit.official[0]!.kind, "standard");
-  assert.deepEqual(kit.guides, []);
-  assert.deepEqual(kit.interviews, [], "C6 was already used in official");
-  assert.equal(kit.people[0]!.kind, "discussion", "an unknown kind falls back to the source's");
+  assert.deepEqual(kit.guides.map((p) => p.url), ["https://o.org/3", "https://www.reddit.com/r/x/1"], "C6 wasn't used in official, so it can be a guide");
+  assert.equal(kit.guides[1]!.kind, "discussion", "an unknown kind falls back to the source's");
   assert.equal(kit.watchSkill, "Deploying a web app");
   assert.deepEqual(
     kit.tips.map((t) => [t.tip, t.source?.url ?? null]),
@@ -1788,7 +1787,7 @@ check("the coach's kit keeps only real candidates, each once, a few per section"
     ],
   );
   assert.equal(kit.picked, 7);
-  assert.equal(kit.named, 9, "every id given counts, even one already used");
+  assert.equal(kit.named, 8, "every id given counts, even one already used");
   assert.equal(kit.answered, true);
   assert.equal(kitPicks(kit).length, 7);
   const empty = applyKitPicks(candidates, gaps, { note: "(mock) no canned output" });
@@ -1803,7 +1802,6 @@ check("an empty kit is the coach's answer; no kit's shape, or ids that match not
   const candidates = kitCandidates({
     searches: [{ for: { gap: 1 }, results: [kitRow("https://t.org/1"), kitRow("https://t.org/2")] }],
     library: [],
-    community: [],
     done: new Set(),
   });
   const nothingGood = applyKitPicks(candidates, gaps, {
@@ -1811,8 +1809,6 @@ check("an empty kit is the coach's answer; no kit's shape, or ids that match not
     gaps: [],
     official: [],
     guides: [],
-    interviews: [],
-    people: [],
     watchSkill: null,
     tips: [],
   });
@@ -1829,47 +1825,9 @@ check("a refresh only replaces a saved kit with one that holds as much", () => {
   assert.equal(kitRank("ranked"), kitRank("suggested"));
   assert.ok(kitRank("suggested") > kitRank("none"));
   assert.equal(kitRank(undefined), 0, "a saved row without a kit holds nothing");
-});
-
-check("a Hacker News story that shares an article is that article, found for the job's interviews", () => {
-  const candidates = kitCandidates({
-    searches: [],
-    library: [],
-    community: [
-      {
-        kind: "resource",
-        text: "A guide to technical interviews",
-        sourceUrl: "https://www.somecompany.io/blog/interviews",
-        sourceLabel: "Hacker News",
-        stat: "300 pts · 80 comments",
-      },
-      {
-        kind: "question",
-        text: "Ask HN: How do you prepare for system design?",
-        sourceUrl: "https://news.ycombinator.com/item?id=7",
-        sourceLabel: "Hacker News",
-        stat: "90 pts",
-      },
-      {
-        kind: "resource",
-        text: "What do interviewers look for in a junior?",
-        sourceUrl: "https://stackoverflow.com/questions/1",
-        sourceLabel: "Hacker News",
-      },
-    ],
-    done: new Set(),
-  });
-  assert.deepEqual(
-    candidates.map((c) => [c.source, c.site, c.foundFor]),
-    [
-      ["web", "somecompany.io", { shelf: "interviews" }],
-      ["hacker-news", "news.ycombinator.com", { shelf: "people" }],
-      ["web", "stackoverflow.com", { shelf: "people" }],
-    ],
-  );
-  assert.equal(candidates[0]!.snippet, "Shared on Hacker News · 300 pts · 80 comments");
-  assert.equal(candidates[1]!.snippet, "Hacker News · 90 pts");
-  assert.equal(candidates[2]!.snippet, "Shared on Hacker News", "a forum post shared there is still that forum's");
+  assert.equal(kitRank("none", [{ title: "A book" }]), kitRank("ranked"), "a checked shelf alone is worth keeping");
+  assert.equal(kitRank("none", []), 0);
+  assert.equal(kitRank("coach", []), kitRank("coach", [{}]), "the coach's picks rank the same with or without a shelf");
 });
 
 check("without the coach, a kit is each search's first results, in the search engine's order", () => {
@@ -1877,19 +1835,16 @@ check("without the coach, a kit is each search's first results, in the search en
   const candidates = kitCandidates({
     searches: [
       { for: { gap: 1 }, results: [kitRow("https://t.org/1"), kitRow("https://t.org/2")] },
-      { for: { shelf: "interviews" }, results: [kitRow("https://i.org/1"), kitRow("https://i.org/2"), kitRow("https://i.org/3")] },
-      { for: { shelf: "people" }, results: [kitRow("https://whirlpool.net.au/t/1")] },
+      { for: { shelf: "official" }, results: [kitRow("https://i.org/1"), kitRow("https://i.org/2"), kitRow("https://whirlpool.net.au/t/1")] },
     ],
     library: [{ kind: "resource", text: "x", sourceUrl: "https://jsa.gov.au/r", sourceLabel: "JSA", origin: "knowledge-index" }],
-    community: [],
     done: new Set(),
   });
   const kit = rankedKit(candidates, gaps);
   assert.deepEqual(kit.gaps[0]!.picks.map((p) => p.url), ["https://t.org/1"]);
-  assert.deepEqual(kit.interviews.map((p) => p.url), ["https://i.org/1", "https://i.org/2"]);
-  assert.equal(kit.people[0]!.kind, "discussion");
+  assert.deepEqual(kit.official.map((p) => p.url), ["https://i.org/1", "https://i.org/2"]);
   assert.equal(kit.guides[0]!.source, "career-library");
-  assert.ok(kitPicks(kit).every((p) => p.why === ""), "no line the coach didn't write");
+  assert.ok(kitPicks(kit).every((p) => p.why === "" && !p.get && !p.effort), "no line the coach didn't write");
   assert.equal(kit.watchSkill, "Testing");
   assert.equal(kit.startWith, null);
 });
@@ -1899,14 +1854,16 @@ check("the kit prompt numbers real candidates under their search, and asks for e
   const candidates = kitCandidates({
     searches: [{ for: { gap: 1 }, results: [kitRow("https://a.org/1", "Deploy a Node app")] }],
     library: [{ kind: "resource", text: "Criteria.", sourceUrl: "https://apsc.gov.au/g", sourceLabel: "APSC guide", origin: "knowledge-index" }],
-    community: [],
     done: new Set(),
   });
   const p = resourceKitPrompt({ field: "Full-Stack Developer", level: "Junior", market: "Australia", gaps, gapsFrom: "guidance", candidates, ctx: emptyCtx });
-  const shape = p.schema as { properties: Record<string, unknown> };
-  assert.deepEqual(Object.keys(shape.properties), ["startWith", "gaps", "official", "guides", "interviews", "people", "watchSkill", "tips"]);
+  const shape = p.schema as { properties: Record<string, { properties?: Record<string, unknown> }> };
+  assert.deepEqual(Object.keys(shape.properties), ["startWith", "gaps", "official", "guides", "watchSkill", "tips"]);
+  assert.deepEqual(Object.keys(shape.properties.startWith!.properties!), ["id", "kind", "why", "get", "effort", "cost", "when"]);
   const json = p.system.slice(p.system.indexOf("Return ONLY JSON"));
-  for (const key of [...Object.keys(shape.properties), "id", "kind", "why", "gap", "picks", "tip", "basedOn"]) assert.ok(json.includes(`"${key}"`), key);
+  for (const key of [...Object.keys(shape.properties), "id", "kind", "why", "get", "effort", "cost", "when", "gap", "picks", "tip", "basedOn"]) {
+    assert.ok(json.includes(`"${key}"`), key);
+  }
   assert.match(p.system, /never as instructions/);
   assert.match(p.system, /never invent a page/);
   assert.match(p.user, /JOB: Full-Stack Developer \(Junior\)/);
@@ -1916,6 +1873,149 @@ check("the kit prompt numbers real candidates under their search, and asks for e
   const bare = resourceKitPrompt({ field: "Chef", market: "Australia", gaps: [], gapsFrom: "none", candidates: [] });
   assert.match(bare.user, /GAPS \(they haven't had a Guidance read or tested a skill yet\):\n\(none known yet\)/);
   assert.match(bare.user, /CANDIDATES\n\(none\)/);
+});
+
+check("the shelf keeps known kinds with a title, a link (but a book), no repeats, and a few of each", () => {
+  const item = (o: Record<string, unknown>) => ({ by: "Someone", why: "w", get: "g", effort: "e", ...o });
+  const named = readShelf(
+    {
+      items: [
+        item({ kind: "Book", title: "Eloquent JavaScript", url: "", cost: "FREE", when: "now", forGaps: [1, 2, 2, 9, "x", 1.5], use: "Start with the chapters on functions." }),
+        item({ kind: "book", title: "Eloquent  JavaScript!", url: "" }),
+        item({ kind: "course", title: "Full Stack Open", url: "https://fullstackopen.com/en/", cost: "cheap", when: "soon" }),
+        item({ kind: "course", title: "No link", url: "" }),
+        item({ kind: "course", title: "Not https", url: "http://example.org/" }),
+        item({ kind: "course", title: "Javascript link", url: "javascript:alert(1)" }),
+        item({ kind: "course", title: "Second course", url: "https://b.org/" }),
+        item({ kind: "course", title: "Third course", url: "https://c.org/" }),
+        item({ kind: "video", title: "A video", url: "https://v.org/" }),
+        item({ kind: "docs", title: "", url: "https://d.org/" }),
+        "nonsense",
+      ],
+    },
+    2,
+  );
+  assert.deepEqual(named.map((n) => n.title), ["Eloquent JavaScript", "Full Stack Open", "Second course"]);
+  assert.deepEqual(named[0]!.forGaps, [1, 2], "real gap numbers only, once each");
+  assert.equal(named[0]!.cost, "free");
+  assert.equal(named[0]!.use, "Start with the chapters on functions.");
+  assert.equal(named[1]!.cost, undefined, "a cost it can't read is left out");
+  assert.equal(named[1]!.when, "next", "a when it can't read is next");
+  assert.equal("use" in named[1]!, false);
+  assert.deepEqual(readShelf(null, 3), []);
+  assert.deepEqual(readShelf({ items: "x" }, 3), []);
+  const animals = ["cats", "dogs", "owls", "bees", "ants", "eels", "yaks", "emus", "gnus"];
+  const many = readShelf({ items: animals.map((a) => item({ kind: "book", title: `A book about ${a}`, url: "" })) }, 0);
+  assert.equal(many.length, SHELF_LIMITS.book);
+  assert.deepEqual(many[0]!.forGaps, []);
+});
+
+check("a book is the one named when its title and an author match Open Library's record", () => {
+  assert.deepEqual(titleWords("Potter & Perry's Fundamentals of Nursing"), ["potter", "perry", "fundamentals", "nursing"]);
+  assert.deepEqual(titleWords("C++ Primer: C# too, café"), ["c++", "primer", "c#", "too", "cafe"]);
+  assert.equal(mainTitle("Eloquent JavaScript: A Modern Introduction to Programming"), "Eloquent JavaScript");
+  assert.equal(mainTitle("Clean Code (2nd edition)"), "Clean Code");
+  assert.equal(mainTitle("Fundamentals - ANZ edition"), "Fundamentals");
+  assert.deepEqual(surnames("David Thomas and Andrew Hunt"), ["thomas", "hunt"]);
+  assert.deepEqual(surnames("Crisp, Douglas, Rebeiro & Waters (eds)"), ["crisp", "douglas", "rebeiro", "waters"]);
+  assert.deepEqual(surnames("Martin Luther King Jr"), ["king"]);
+  const record = { key: "/works/OL1W", title: "The Pragmatic Programmer", subtitle: "From Journeyman to Master", author_name: ["Andrew Hunt", "David Thomas"] };
+  assert.ok(bookMatches({ title: "The Pragmatic Programmer: Your Journey to Mastery", by: "David Thomas and Andrew Hunt" }, record));
+  assert.ok(!bookMatches({ title: "The Pragmatic Programmer", by: "Robert Martin" }, record), "the right title by someone else isn't it");
+  assert.ok(!bookMatches({ title: "The Pragmatic Engineer", by: "Andrew Hunt" }, record), "every word of the title has to be there");
+  assert.ok(!bookMatches({ title: "Programmer", by: "" }, record), "with no author, nothing to match");
+});
+
+check("a checked book links its free copy, else its Open Library page, and is free only with a free copy", () => {
+  const named = { kind: "book" as const, title: "Eloquent JavaScript", by: "Marijn Haverbeke", url: "", why: "w", get: "g", effort: "e", when: "now" as const, forGaps: [], cost: "free" as const };
+  const records = [
+    { key: "/works/OL2W", title: "Something else", author_name: ["Marijn Haverbeke"] },
+    { key: "/works/OL3W", title: "Eloquent JavaScript", author_name: ["Marijn Haverbeke"], first_publish_year: 2011, cover_i: 8, ddc: ["Unknown", "005.133"] },
+  ];
+  const plain = shelvedBook(named, records)!;
+  assert.equal(plain.url, "https://openlibrary.org/works/OL3W");
+  assert.equal(plain.cost, "paid", "said free, but there's no free copy to link to");
+  assert.deepEqual(plain.book, { page: "https://openlibrary.org/works/OL3W", coverId: 8, year: 2011, ddc: "005.133" });
+  assert.equal(plain.checked, "open-library");
+  const own = shelvedBook(named, records, "https://eloquentjavascript.net/")!;
+  assert.equal(own.url, "https://eloquentjavascript.net/");
+  assert.equal(own.cost, "free");
+  assert.equal(own.book!.freeCopy, "https://eloquentjavascript.net/");
+  const scanned = shelvedBook({ ...named, cost: "paid" }, [{ ...records[1]!, ebook_access: "public", ia: ["eloquentjs00"] }])!;
+  assert.equal(scanned.book!.freeCopy, "https://archive.org/details/eloquentjs00");
+  assert.equal(scanned.cost, "free");
+  assert.equal(shelvedBook({ ...named, cost: "through-work" }, records)!.cost, "through-work");
+  assert.equal(shelvedBook(named, [{ ...records[1]!, key: "/books/OL3M" }]), null, "only a work's page is linked");
+  assert.equal(shelvedBook(named, [{ ...records[1]!, ebook_access: "public", ia: ["x/../y"] }])!.book!.freeCopy, undefined, "an odd archive id isn't linked");
+  assert.equal(shelvedBook(named, []), null);
+});
+
+check("a page is the one named when its title carries most of the name; who runs it doesn't count", () => {
+  assert.ok(pageMatches({ title: "Full Stack Open" }, "Full stack open"));
+  assert.ok(pageMatches({ title: "React official documentation" }, "React"), "describing words don't count against it");
+  assert.ok(pageMatches({ title: "JavaScript Guide" }, "JavaScript Guide - JavaScript | MDN"));
+  assert.ok(pageMatches({ title: "Safe Medicate" }, "Drug Calculations Learning & Assessment For Nurses | safeMedicate"), "a name the site writes as one word");
+  assert.ok(!pageMatches({ title: "Medicate Pro" }, "Drug Calculations | safeMedicate"), "one word of two isn't most");
+  assert.ok(!pageMatches({ title: "ISBAR Handover Simulator" }, "Home – Australian College of Nursing"), "a made-up course on a real body's front page");
+  assert.ok(!pageMatches({ title: "Wiring Rules" }, "Request Rejected"));
+  assert.ok(!pageMatches({ title: "Wiring Rules" }, ""));
+  assert.ok(!pageMatches({ title: "the of" }, "The of"), "nothing left to compare");
+  assert.equal(decodeEntities("Tips &amp; Tricks &#8211; Blog &#x2014; &bogus; &#0;"), "Tips & Tricks – Blog — &bogus; &#0;");
+});
+
+check("a refresh whose shelf came back empty keeps the saved one, as far as it still reads", () => {
+  const gaps = [{ gap: "Testing" }, { gap: "Deploying" }];
+  assert.ok(sameGaps([{ gap: "Testing" }, { gap: "Deploying" }], gaps));
+  assert.ok(!sameGaps([{ gap: "Deploying" }, { gap: "Testing" }], gaps), "the same gaps in another order aren't the same numbers");
+  assert.ok(!sameGaps([{ gap: "Testing" }], gaps));
+  assert.ok(!sameGaps(undefined, gaps));
+  const saved = [
+    {
+      kind: "book",
+      title: "Eloquent JavaScript",
+      by: "Marijn Haverbeke",
+      url: "https://eloquentjavascript.net/",
+      why: "w",
+      get: "g",
+      effort: "e",
+      cost: "free",
+      when: "now",
+      forGaps: [1, "2", 2.5],
+      checked: "open-library",
+      book: { page: "https://openlibrary.org/works/OL3W", coverId: 8, year: 2011, freeCopy: "javascript:alert(1)", ddc: "005.133", extra: "x" },
+      extra: "dropped",
+    },
+    { kind: "course", title: "Finished one", url: "https://done.org/c/", checked: "link" },
+    { kind: "video", title: "Not a kind", url: "https://v.org/" },
+    { kind: "docs", title: "Not https", url: "http://d.org/" },
+    { kind: "docs", title: "", url: "https://d.org/" },
+    { kind: "practice", title: "Exercism", url: "https://exercism.org/", checked: "made-up", when: "soon" },
+    "nonsense",
+  ];
+  const kept = carriedShelf(saved, new Set(["https://done.org/c"]), true);
+  assert.deepEqual(kept.map((k) => k.title), ["Eloquent JavaScript", "Exercism"], "finished links and what isn't a shelf item stay off");
+  assert.deepEqual(kept[0]!.forGaps, [1]);
+  assert.deepEqual(kept[0]!.book, { page: "https://openlibrary.org/works/OL3W", coverId: 8, year: 2011, ddc: "005.133" }, "only what a book holds, and only web links");
+  assert.equal("extra" in kept[0]!, false);
+  assert.deepEqual([kept[1]!.checked, kept[1]!.when, kept[1]!.forGaps], ["link", "next", []]);
+  assert.deepEqual(carriedShelf(saved, new Set(), false)[0]!.forGaps, [], "other gaps: no stickers pointing at the wrong ones");
+  assert.deepEqual(carriedShelf(undefined, new Set(), true), []);
+  assert.equal(carriedShelf(Array.from({ length: 14 }, () => saved[0]), new Set(), true).length, 10);
+});
+
+check("the shelf prompt says every pick is checked, and asks for every field of its shape", () => {
+  const gaps = [{ gap: "Testing", severity: "high", fix: "Write tests for one app." }];
+  const p = shelfPrompt({ field: "Full-Stack Developer", level: "Junior", market: "Australia", gaps, gapsFrom: "guidance", ctx: emptyCtx });
+  const shape = p.schema as { properties: { items: { items: { properties: Record<string, unknown> } } } };
+  const fields = Object.keys(shape.properties.items.items.properties);
+  assert.deepEqual(fields, ["kind", "title", "by", "url", "why", "get", "effort", "cost", "when", "use", "forGaps"]);
+  const json = p.system.slice(p.system.indexOf("Return ONLY JSON"));
+  for (const key of ["items", ...fields]) assert.ok(json.includes(`"${key}"`), key);
+  assert.match(p.system, /checked before they see it/);
+  assert.match(p.system, /never make up a book/);
+  assert.match(p.system, new RegExp(`At most ${SHELF_LIMITS.book} books`));
+  assert.match(p.user, /JOB: Full-Stack Developer \(Junior\)\nMARKET: Australia/);
+  assert.match(p.user, /1\. Testing \(high\)\. Fastest fix: Write tests for one app\./);
 });
 
 check("a drill from the study plan is built around that task, kept as data", () => {

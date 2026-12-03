@@ -215,14 +215,19 @@ terms require.
 **The resource kit** (Learning → Resources): `build_resource_kit` / `POST /api/resources/kit` takes `field` (and
 `seniority`) and builds one learner's kit for their job. Guidance names the gaps; the kit hands over material for
 each one (the gaps in their latest saved Guidance read, else their weakest tested skills), plus the job's
-professional bodies and references, Australian career guides (the knowledge base first), interview guides and
-where people in the job talk. About eight web searches (one per gap, then two for references, one for interviews,
-two for people; remembered a day per Lambda copy), one knowledge-base search (shared, six hours) and community
-posts (Hacker News for tech jobs only, never a launch) become numbered candidates, and **one** model call picks
-from them by id, so every link is a page a search really returned (`domain/resource-kit.ts`). It also names a
-`watchSkill`, whose video the site finds through `/api/study/videos`, so no YouTube data is ever saved. Saved as
-`resource_kit`; when the coach can't review the candidates they come back in the search engine's order
-(`pickedBy: "ranked"`), and when nothing turns up the coach's own suggestions are labelled as such.
+professional bodies and Australian career guides (the knowledge base first). Up to four web searches (one per
+gap, one for the bodies; remembered a day per Lambda copy) and one knowledge-base search (shared, six hours)
+become numbered candidates, and **one** model call picks from them by id, so every one of those links is a page a
+search really returned (`domain/resource-kit.ts`). Each pick says what they'll be able to do after it, about how
+long it takes, what it costs and when it's worth their time. Alongside, a second model call names the **shelf**:
+up to 4 books, 2 courses, 2 places to practise and 2 references people in the job keep coming back to. Nothing on
+it is trusted: a book has to be in Open Library under that title and author (which gives its cover, year, Dewey
+number and any free copy), and anything else has to open on a page whose title carries its name, or, for a site
+that turns the checker away, be found under that name by a web search of the site (at most 4 such searches). What
+fails is dropped (`domain/shelf.ts`, `tools/shelf.ts`). The kit also names a `watchSkill`, whose video the site
+finds through `/api/study/videos`, so no YouTube data is ever saved. Saved as `resource_kit`; when the coach can't
+review the candidates they come back in the search engine's order (`pickedBy: "ranked"`), and when nothing turns
+up (and there's no shelf) the coach's own suggestions are labelled as such.
 
 **Networking** (Grow → Networking): `build_networking` / `POST /api/networking` takes `field`, `seniority` and
 `city` (an Australian city, or `"Online"`; only a search term, never who the learner is). About six web searches

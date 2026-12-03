@@ -182,20 +182,43 @@ export function webPicksShape(): JsonSchema {
  * "startWith" is an object with an empty id for none, not a nullable object.
  */
 export function resourceKitShape(): JsonSchema {
-  const pick = obj({
-    id: str("a candidate's id, exactly, e.g. C4"),
+  const lines = {
     kind: str("guide|course|standard|reference|discussion|community|tool"),
     why: str("one sentence to the learner: what they'll get from it"),
-  });
+    get: str("what they'll be able to do after it"),
+    effort: str("about how long it takes"),
+    cost: str("free|free-tier|through-work|paid, or an empty string"),
+    when: str("now|next|later"),
+  };
+  const pick = obj({ id: str("a candidate's id, exactly, e.g. C4"), ...lines });
   return obj({
-    startWith: obj({ id: str("a candidate's id, or an empty string for none"), kind: str(), why: str() }),
+    startWith: obj({ id: str("a candidate's id, or an empty string for none"), ...lines }),
     gaps: list(obj({ gap: num(), picks: list(pick) })),
     official: list(pick),
     guides: list(pick),
-    interviews: list(pick),
-    people: list(pick),
     watchSkill: nullable(str("2-5 words naming a skill")),
     tips: list(obj({ tip: str(), basedOn: nullable(str("a candidate's id")) })),
+  });
+}
+
+/** shelfPrompt: things the coach names from what it knows; code checks each one before it's kept. */
+export function shelfShape(): JsonSchema {
+  return obj({
+    items: list(
+      obj({
+        kind: str("book|course|practice|docs"),
+        title: str("exactly as on the cover, or as the page shows it"),
+        by: str("a book's authors; otherwise who runs or publishes it"),
+        url: str("https, or an empty string for a book without a free online edition"),
+        why: str("one sentence to the learner"),
+        get: str("what they'll be able to do after it"),
+        effort: str("about how long it takes"),
+        cost: str("free|free-tier|through-work|paid"),
+        when: str("now|next|later"),
+        use: str("where to start or what to skip, or an empty string"),
+        forGaps: list(num()),
+      }),
+    ),
   });
 }
 

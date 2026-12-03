@@ -2,7 +2,6 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { config } from "../config.js";
 import { assembleLearnerContext } from "../context/assemble.js";
-import { resolveFieldProfile } from "../context/field-profile.js";
 import { finishedUrls, normaliseUrl } from "../context/resources.js";
 import { latestSaved, saveResult } from "../context/saved-results.js";
 import { resourceKitPrompt, suggestResourcesPrompt } from "../domain/prompts.js";
@@ -19,8 +18,10 @@ import {
   type ResourceKit,
 } from "../domain/resource-kit.js";
 import * as S from "../schemas.js";
-import { err, ok, researchMeta, researchSafely, techJob } from "./_util.js";
+import { err, ok, researchMeta, researchSafely } from "./_util.js";
 import type { ToolDeps } from "./interview.js";
+import { carriedShelf, sameGaps } from "../domain/shelf.js";
+import { buildShelf } from "./shelf.js";
 import { withCheckedLinks } from "./suggested-links.js";
 import { allowNewSearch } from "./videos.js";
 import { cachedSearch } from "./web-cache.js";
@@ -29,10 +30,12 @@ import { cachedSearch } from "./web-cache.js";
  * Learning → Resources: one learner's kit for their job (see
  * domain/resource-kit.ts for what's in one and why).
  *
- * One build is about seven web searches (one per gap, then the job's
- * references, interviews, forums and communities), one knowledge-base search
- * (shared by everyone going for the job, six hours) and one model call, which
- * can only pick pages those returned. The kit is saved, so the site opens on
+ * One build is up to four web searches (one per gap, then the job's bodies),
+ * one knowledge-base search (shared by everyone going for the job, six hours)
+ * and one model call, which can only pick pages those returned. Alongside
+ * them, a second model call names the shelf, and each thing on it is checked
+ * (tools/shelf.ts: Open Library, the page itself, or a search of its site for
+ * the few that turn the checker away). The kit is saved, so the site opens on
  * it and only builds again on Refresh. No YouTube data is saved: the kit names
  * a skill, and the site finds its video through Study's search, which keeps
  * results a day in memory as YouTube's policies allow.
@@ -50,7 +53,7 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
     {
       title: "Build a resource kit for the learner's job",
       description:
-        "Learning → Resources, for the learner's job: material for each gap in their latest Guidance read (or their weakest tested skills), the job's professional bodies and standards, Australian career guides from the knowledge base, interview guides, and where people in the job talk. Found with the web search, the knowledge base and community sources, then chosen by the coach, which can only pick pages those returned. Saved, so the site opens on it.",
+        "Learning → Resources, for the learner's job: material for each gap in their latest Guidance read (or their weakest tested skills), the job's professional bodies and Australian career guides from the knowledge base, found with the web search and the knowledge base and chosen by the coach, which can only pick pages those returned; and a shelf of books, courses, practice and references the coach names, each one checked (in Open Library, on its own page, or by a search of its site) before it's kept. Saved, so the site opens on it.",
       inputSchema: S.resourceKitInput,
     },
     async (args) => {
@@ -73,29 +76,38 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
       );
       const { gaps, from: gapsFrom } = kitGaps(guidance?.payload?.guidance?.gapsToClose, ctx.weakSkills);
       const planned = kitSearches(field, config.market, gaps);
+      const done = finishedUrls(ctx.resources);
 
-      const [found, research, profile] = await Promise.all([
+      // The shelf needs nothing the searches find, so it runs alongside them. It never throws.
+      const shelfBuild = buildShelf(horus, {
+        field,
+        level,
+        market: config.market,
+        gaps,
+        gapsFrom,
+        ctx,
+        done,
+        userRef: auth.userId,
+        userToken: auth.jwt,
+      });
+
+      const [found, research] = await Promise.all([
         Promise.all(planned.map(async (s) => ({ for: s.for, ...(await cachedSearch(s)) }))),
         researchSafely(deps.research, {
           field,
           role: ctx.goal?.targetRole,
-          intents: ["resource", "question"],
+          // Only the career library is used, so the other sources are asked for the least.
+          intents: ["resource"],
           max: 8,
           // Australian career documents, searched as the learner (one search per job, shared).
           knowledgeIndex: true,
           userToken: auth.jwt,
         }),
-        resolveFieldProfile(horus, field, { userRef: auth.userId, userToken: auth.jwt }),
       ]);
 
-      const done = finishedUrls(ctx.resources);
-      const tech = techJob(profile);
-      const posts = [...research.resources, ...research.questions].filter((s) => s.origin !== "knowledge-index");
       const candidates = kitCandidates({
         searches: found,
         library: research.resources.filter((s) => s.origin === "knowledge-index"),
-        // Hacker News only fits technical jobs (its launches are already dropped at the source).
-        community: posts.filter((s) => s.sourceLabel !== "Hacker News" || tech),
         done,
       });
       const searchesFailed = found.length > 0 && found.every((f) => f.failed);
@@ -147,16 +159,38 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
         }
       }
 
+      const { shelf: shelfBuilt, ...shelfMeta } = await shelfBuild;
+      let shelf = shelfBuilt;
+
+      // The saved kit, read once: for the refresh rule below, and to keep its shelf when
+      // this build's came back empty (the coach's call failed, or Open Library was down).
+      const current =
+        pickedBy !== "coach" || !shelf.length
+          ? await latestSaved<{ kit?: { pickedBy?: unknown; shelf?: unknown; gaps?: unknown } }>(
+              auth.db,
+              auth.userId,
+              "resource_kit",
+              field,
+            )
+          : null;
+      const savedKit = current?.payload?.kit;
+      let carried = false;
+      if (!shelf.length && savedKit) {
+        shelf = carriedShelf(savedKit.shelf, done, sameGaps(savedKit.gaps, gaps));
+        carried = shelf.length > 0;
+      }
+
       if (kitPicks(built).length === 0) {
         // Nothing turned up, or nothing good enough (the web search down, a rare job).
-        // Rather than an empty page, the coach names what a practitioner would, labelled as its own.
+        // Rather than an empty page, the coach names what a practitioner would, labelled as
+        // its own: unless the shelf already holds what it named, checked.
         reason = searchesFailed
           ? "the web search is unavailable right now"
           : candidates.length
             ? "nothing good enough turned up for this job"
             : "nothing turned up for this job";
         pickedBy = "none";
-        if (Date.now() - started < SUGGEST_WITHIN_MS) {
+        if (!shelf.length && Date.now() - started < SUGGEST_WITHIN_MS) {
           try {
             const { system, user, schema } = suggestResourcesPrompt({
               field,
@@ -202,8 +236,7 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
       // A refresh never swaps the saved kit for a worse one: with Horus or the web
       // search down, the learner keeps what they had and is told why.
       if (pickedBy !== "coach") {
-        const current = await latestSaved<{ kit?: { pickedBy?: unknown } }>(auth.db, auth.userId, "resource_kit", field);
-        if (current && kitRank(current.payload?.kit?.pickedBy) > kitRank(pickedBy)) {
+        if (current && kitRank(savedKit?.pickedBy, savedKit?.shelf) > kitRank(pickedBy, shelf)) {
           return err(
             pickedBy === "ranked"
               ? "The coach couldn't review new links just now, so your saved kit is unchanged. Try Refresh again later."
@@ -214,7 +247,7 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
         }
       }
 
-      const { startWith, gaps: gapShelves, official, guides, interviews, people, watchSkill, tips } = built;
+      const { startWith, gaps: gapShelves, official, guides, watchSkill, tips } = built;
       const kit: ResourceKit = {
         field,
         gapsFrom,
@@ -222,10 +255,9 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
         gaps: gapShelves,
         official,
         guides,
-        interviews,
-        people,
         watchSkill,
         tips,
+        shelf,
         suggested,
         pickedBy,
         ...(reason && { reason }),
@@ -234,7 +266,7 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
 
       // An empty kit isn't saved: the next visit should try again, not open on nothing.
       const recommendationId =
-        pickedBy === "none"
+        pickedBy === "none" && !shelf.length
           ? null
           : await saveResult(auth.db, auth.userId, {
               type: "resource_kit",
@@ -253,6 +285,13 @@ export function registerResourceKitTools(server: McpServer, deps: ToolDeps): voi
           searchesFailed,
           candidates: candidates.length,
           picks: kitPicks(built).length,
+          shelf: {
+            named: shelfMeta.named,
+            kept: shelf.length,
+            searches: shelfMeta.searches,
+            ...(carried && { carried }),
+            ...(shelfMeta.reason && { reason: shelfMeta.reason }),
+          },
           research: researchMeta(research),
         },
       });
